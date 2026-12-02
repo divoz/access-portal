@@ -7,4 +7,4 @@
 - Ownership checks go inside the Prisma query (WHERE requester_id = me), never after loading.
 - Write integration tests against real Postgres for every slice.
 - Security-critical code (RBAC guard, session validation, self-approval check) is written by the maintainer; propose and review only.
-- UI reference (milestone 3): docs/screens/ (see its README). Match layout, copy and navigation; data comes from the API in docs/system-design.md.
+- UI reference (milestone 3): docs/screens/. Match layout, copy and navigation; data comes from the API in docs/system-design.md.
