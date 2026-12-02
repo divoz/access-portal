@@ -30,9 +30,10 @@ cd ../..
 npm run dev:api
 ```
 
-The API runs at http://localhost:4000. Check http://localhost:4000/healthz.
+The API runs at http://localhost:4000.
+Check http://localhost:4000/healthz.
 
 ## Docs
 
 - [System design](docs/system-design.md)
-- [UI screens](docs/screens/README.md)
+- [UI screens](docs/screens)
