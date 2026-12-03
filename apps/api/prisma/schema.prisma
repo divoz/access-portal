@@ -1,8 +1,9 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
-// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
-// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+// Source of truth: docs/system-design.md, step 5.
+// Slice 1 covers 14 tables. Agent tables, policies and incidents come later.
+//
+// Partial unique indexes (WHERE status = 'pending', WHERE revoked_at IS NULL)
+// can't be expressed here, so they live as raw SQL in the migration.
+// See the "-- Raw SQL" section of prisma/migrations/*_slice1_schema/migration.sql.
 
 generator client {
   provider = "prisma-client-js"
@@ -13,9 +14,282 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// ─── Enums ──────────────────────────────────────────────────────────────────
+
+enum EmploymentType {
+  employee
+  contractor
+
+  @@map("employment_type")
+}
+
+enum UserStatus {
+  active
+  disabled
+
+  @@map("user_status")
+}
+
+enum RiskLevel {
+  low
+  medium
+  high
+
+  @@map("risk_level")
+}
+
+enum RequestStatus {
+  pending
+  approved
+  rejected
+  cancelled
+
+  @@map("request_status")
+}
+
+enum ReviewStatus {
+  queued
+  running
+  completed
+  failed
+
+  @@map("review_status")
+}
+
+enum DecisionOutcome {
+  approved
+  rejected
+
+  @@map("decision_outcome")
+}
+
+enum ActorType {
+  user
+  agent
+  system
+  anonymous
+
+  @@map("actor_type")
+}
+
+// ─── People and permissions ─────────────────────────────────────────────────
+
+model Team {
+  id   String @id @default(uuid()) @db.Uuid
+  name String @unique
+
+  users        User[]
+  ownedSystems System[]
+
+  @@map("teams")
+}
+
 model User {
-  id        String   @id @default(uuid())
-  email     String   @unique
-  name      String
-  createdAt DateTime @default(now())
+  id             String         @id @default(uuid()) @db.Uuid
+  email          String         @unique
+  name           String
+  passwordHash   String?        @map("password_hash") // set in slice 2 (login)
+  jobTitle       String         @map("job_title")
+  teamId         String         @map("team_id") @db.Uuid
+  managerId      String?        @map("manager_id") @db.Uuid
+  employmentType EmploymentType @map("employment_type")
+  status         UserStatus     @default(active)
+  startedAt      DateTime       @map("started_at") @db.Date
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  team    Team   @relation(fields: [teamId], references: [id])
+  manager User?  @relation("UserManager", fields: [managerId], references: [id])
+  reports User[] @relation("UserManager")
+
+  roles     UserRole[]
+  sessions  Session[]
+  requests  AccessRequest[]
+  decisions Decision[]
+  grants    AccessGrant[]
+
+  @@index([managerId])
+  @@index([teamId])
+  @@map("users")
+}
+
+model Role {
+  id  String @id @default(uuid()) @db.Uuid
+  key String @unique // requester, approver, admin
+
+  permissions RolePermission[]
+  users       UserRole[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id  String @id @default(uuid()) @db.Uuid
+  key String @unique // resource:action, e.g. request:decide
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String @map("role_id") @db.Uuid
+  permissionId String @map("permission_id") @db.Uuid
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  userId String @map("user_id") @db.Uuid
+  roleId String @map("role_id") @db.Uuid
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@map("user_roles")
+}
+
+model Session {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash") // SHA-256 of the cookie token, never the token
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+// ─── Catalog ────────────────────────────────────────────────────────────────
+
+model System {
+  id          String  @id @default(uuid()) @db.Uuid
+  key         String  @unique // payments-db
+  name        String // payments-db, AWS production
+  description String // "Production database"
+  ownerTeamId String  @map("owner_team_id") @db.Uuid
+  active      Boolean @default(true)
+
+  ownerTeam Team          @relation(fields: [ownerTeamId], references: [id])
+  levels    AccessLevel[]
+
+  @@map("systems")
+}
+
+model AccessLevel {
+  id                       String    @id @default(uuid()) @db.Uuid
+  systemId                 String    @map("system_id") @db.Uuid
+  key                      String // read, write, admin, developer
+  name                     String // "Read-only", "Developer"
+  description              String // "View and query. Needs a ticket or incident number."
+  riskLevel                RiskLevel @map("risk_level")
+  maxDurationDays          Int       @map("max_duration_days")
+  requiresSecuritySignoff  Boolean   @default(false) @map("requires_security_signoff")
+  requestableByContractors Boolean   @default(true) @map("requestable_by_contractors")
+  active                   Boolean   @default(true)
+
+  system   System          @relation(fields: [systemId], references: [id])
+  requests AccessRequest[]
+  grants   AccessGrant[]
+
+  @@unique([systemId, key])
+  @@map("access_levels")
+}
+
+// ─── Requests and access ────────────────────────────────────────────────────
+
+model AccessRequest {
+  id            String        @id @default(uuid()) @db.Uuid
+  number        Int           @unique @default(autoincrement()) // shown as REQ-481
+  requesterId   String        @map("requester_id") @db.Uuid
+  accessLevelId String        @map("access_level_id") @db.Uuid
+  justification String        @db.VarChar(1000)
+  durationDays  Int           @map("duration_days")
+  status        RequestStatus @default(pending)
+  reviewStatus  ReviewStatus  @default(queued) @map("review_status")
+  rowVersion    Int           @default(1) @map("row_version")
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  requester   User         @relation(fields: [requesterId], references: [id])
+  accessLevel AccessLevel  @relation(fields: [accessLevelId], references: [id])
+  decision    Decision?
+  grant       AccessGrant?
+
+  @@index([status, createdAt]) // approver queue
+  @@index([requesterId, createdAt]) // "Your requests"
+  // + partial unique (requester_id, access_level_id) WHERE status = 'pending' (raw SQL)
+  @@map("access_requests")
+}
+
+model Decision {
+  id                       String          @id @default(uuid()) @db.Uuid
+  requestId                String          @unique @map("request_id") @db.Uuid
+  approverId               String          @map("approver_id") @db.Uuid
+  outcome                  DecisionOutcome
+  comment                  String?         @db.VarChar(1000)
+  aiRecommendationSnapshot Json?           @map("ai_recommendation_snapshot")
+  createdAt                DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  request  AccessRequest @relation(fields: [requestId], references: [id])
+  approver User          @relation(fields: [approverId], references: [id])
+
+  @@index([approverId])
+  @@map("decisions")
+}
+
+model AccessGrant {
+  id            String    @id @default(uuid()) @db.Uuid
+  number        Int       @unique @default(autoincrement()) // shown as GRANT-212
+  requestId     String    @unique @map("request_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  accessLevelId String    @map("access_level_id") @db.Uuid
+  grantedAt     DateTime  @default(now()) @map("granted_at") @db.Timestamptz(3)
+  expiresAt     DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt     DateTime? @map("revoked_at") @db.Timestamptz(3)
+  revokeReason  String?   @map("revoke_reason")
+
+  request     AccessRequest @relation(fields: [requestId], references: [id])
+  user        User          @relation(fields: [userId], references: [id])
+  accessLevel AccessLevel   @relation(fields: [accessLevelId], references: [id])
+
+  @@index([userId])
+  // + partial unique (user_id, access_level_id) WHERE revoked_at IS NULL (raw SQL)
+  // + partial index (expires_at) WHERE revoked_at IS NULL, for the expiry job (raw SQL)
+  @@map("access_grants")
+}
+
+// ─── Audit and messaging ────────────────────────────────────────────────────
+
+model AuditEvent {
+  id            String    @id @default(uuid()) @db.Uuid
+  occurredAt    DateTime  @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  actorType     ActorType @map("actor_type")
+  actorId       String?   @map("actor_id") @db.Uuid // no FK: agent/system/anonymous have no user row, and history must outlive users
+  action        String // resource.past_tense_verb, e.g. request.created
+  targetType    String?   @map("target_type") // access_request, access_grant, user, email
+  targetId      String?   @map("target_id") // text: may be a uuid or an email (login.failed)
+  metadata      Json      @default("{}")
+  correlationId String?   @map("correlation_id")
+
+  @@index([occurredAt])
+  @@index([actorId])
+  @@index([targetType, targetId])
+  @@map("audit_events")
+}
+
+model Outbox {
+  id          String    @id @default(uuid()) @db.Uuid
+  type        String // e.g. request.created
+  payload     Json
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  publishedAt DateTime? @map("published_at") @db.Timestamptz(3)
+
+  @@map("outbox")
 }
