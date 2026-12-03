@@ -131,12 +131,14 @@ Every other transition is refused. The rules live in one place, the request's do
 
 Nineteen tables in five groups. The key idea: business data (requests, decisions) is kept separate from AI data (reviews, runs), so the AI can never corrupt the business record.
 
+**Built so far:** slice 1 creates 14 tables: everything below except `policies`, `incidents`, `agent_runs`, `agent_steps` and `ai_reviews`, which arrive with the agent work. Primary keys are UUIDs. Requests and grants also carry an auto-incrementing `number`, shown to people as `REQ-481` and `GRANT-212`.
+
 ### People and permissions
 
-| Table              | Key columns                                                                                                             | Notes                                                                  |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `teams`            | id, name                                                                                                                |                                                                        |
-| `users`            | id, email (unique), name, password_hash, job_title, team_id, manager_id, employment_type (employee, contractor), status | `manager_id` decides who approves. Contractor status matters to policy |
+| Table              | Key columns                                                                                                                                   | Notes                                                                                                       |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `teams`            | id, name (unique)                                                                                                                             |                                                                                                             |
+| `users`            | id, email (unique), name, password_hash (nullable until login ships), job_title, team_id, manager_id, employment_type (employee, contractor), status, started_at | `manager_id` decides who approves. Contractor status and tenure (`started_at`) matter to policy and the agent |
 | `roles`            | id, key (requester, approver, admin)                                                                                    |                                                                        |
 | `permissions`      | id, key (`request:create`, `request:decide`, `audit:read`…)                                                             | Naming: `resource:action`                                              |
 | `role_permissions` | role_id, permission_id                                                                                                  |                                                                        |
@@ -147,8 +149,8 @@ Nineteen tables in five groups. The key idea: business data (requests, decisions
 
 | Table           | Key columns                                                                                | Notes                                                                                    |
 | --------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| `systems`       | id, key, name, description, owner_team_id, active                                          | Seeded with 6 to 8 systems                                                               |
-| `access_levels` | id, system_id, key (read, write, admin), risk_level (low, medium, high), max_duration_days | Risk sits on the level: GitHub read is low, GitHub admin is high                         |
+| `systems`       | id, key (unique), name, description, owner_team_id, active                                 | Seeded with 9 systems                                                                    |
+| `access_levels` | id, system_id, key (read, write, admin…), name ("Read-only", "Developer"), description, risk_level (low, medium, high), max_duration_days, requires_security_signoff, requestable_by_contractors, active | Unique on (system_id, key). Risk sits on the level: payments-db read-only is medium, write is high. The two booleans feed the hard checks (step 8) |
 | `policies`      | id, code (POL-07), title, body, version, active, created_at                                | New version = new row; old versions kept so every review can cite the exact text it read |
 | `incidents`     | id, key (INC-2291), title, status, opened_at                                               | Fake data so the agent can verify incident references                                    |
 
@@ -156,9 +158,9 @@ Nineteen tables in five groups. The key idea: business data (requests, decisions
 
 | Table             | Key columns                                                                                                                       | Notes                                                                                      |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `access_requests` | id, requester_id, access_level_id, justification (max 1,000 chars), duration_days, status, review_status, row_version, created_at | Two status fields, explained in step 4. `row_version` stops two approvers deciding at once |
-| `decisions`       | id, request_id (unique), approver_id, outcome, comment, ai_recommendation_snapshot, created_at                                    | One decision per request, never edited                                                     |
-| `access_grants`   | id, request_id, user_id, access_level_id, granted_at, expires_at, revoked_at, revoke_reason                                       | The "who has access to what" table                                                         |
+| `access_requests` | id, number (REQ-n), requester_id, access_level_id, justification (max 1,000 chars), duration_days, status (pending, approved, rejected, cancelled), review_status (queued, running, completed, failed), row_version, created_at | Two status fields, explained in step 4. `row_version` stops two approvers deciding at once |
+| `decisions`       | id, request_id (unique), approver_id, outcome (approved, rejected), comment, ai_recommendation_snapshot, created_at                                    | One decision per request, never edited                                                     |
+| `access_grants`   | id, number (GRANT-n), request_id (unique), user_id, access_level_id, granted_at, expires_at, revoked_at, revoke_reason                                       | The "who has access to what" table. Expiry sets `revoked_at` with reason `expired`          |
 
 ### Agent
 
@@ -172,13 +174,15 @@ Nineteen tables in five groups. The key idea: business data (requests, decisions
 
 | Table          | Key columns                                                                                             | Notes                                                                                |
 | -------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `audit_events` | id, occurred_at, actor_type, actor_id, action, target_type, target_id, metadata (jsonb), correlation_id | Append-only: the app's database user has no UPDATE or DELETE on it                   |
+| `audit_events` | id, occurred_at, actor_type (user, agent, system, anonymous), actor_id (nullable, no foreign key), action, target_type, target_id (text), metadata (jsonb), correlation_id | Append-only: the app's database user has no UPDATE or DELETE on it. Actions are named `resource.past_tense_verb` (`request.created`, `decision.approved`, `grant.revoked`, `login.failed`). Indexed on occurred_at, actor_id and (target_type, target_id) |
 | `outbox`       | id, type, payload, created_at, published_at                                                             | Written in the same transaction as the request; a publisher sends it to SQS (step 3) |
 
 ### Constraints and indexes worth explaining
 
 - **No duplicate pending requests:** unique partial index on `(requester_id, access_level_id) WHERE status = 'pending'`.
 - **No duplicate active grants:** unique partial index on `(user_id, access_level_id) WHERE revoked_at IS NULL`.
+- **Partial indexes are raw SQL.** Prisma's schema language can't express a `WHERE` clause on an index, so these live in the migration file, not in `schema.prisma`. Prisma ignores partial indexes when it compares the schema with the database, so later migrations leave them alone.
+- **One decision per request:** `decisions.request_id` is unique; a second decision fails at the database even if the code check is missed.
 - **Approver queue:** index on `access_requests(status, created_at)`, joined to `users.manager_id`.
 - **Expiry job:** index on `access_grants(expires_at) WHERE revoked_at IS NULL`.
 - **One agent run at a time per request:** unique partial index on `agent_runs(request_id) WHERE status = 'running'`.
@@ -235,7 +239,7 @@ Authentication uses simple server-side sessions, so your time goes into the agen
 | --------- | ----------------------------------------------------------------------------------------------------------------- |
 | requester | `catalog:read`, `request:create`, `request:read_own`, `grant:read_own`                                            |
 | approver  | everything above + `request:decide`                                                                               |
-| admin     | everything above + `request:read_all`, `grant:revoke`, `policy:write`, `audit:read`, `agent:read`, `agent:manage` |
+| admin     | requester permissions + `request:read_all`, `grant:revoke`, `policy:write`, `audit:read`, `agent:read`, `agent:manage`. **Not** `request:decide`: separation of duties, so the people who run the system don't also approve access |
 
 In NestJS, a global guard reads a `@RequirePermission('request:decide')` decorator. **Deny by default:** a route without the decorator is rejected, so forgetting it fails safe. A test walks every registered route and asserts each one is either decorated or explicitly marked `@Public()`.
 

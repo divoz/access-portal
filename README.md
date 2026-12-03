@@ -1,5 +1,7 @@
 # Access Request Portal
 
+![WIP](https://img.shields.io/badge/status-in--progress-yellow)
+
 Employees request access to company systems. An AI agent investigates each
 request against company policy and recommends a decision; a manager makes
 the final call. Built with RBAC, audit logging and prompt-injection defences.

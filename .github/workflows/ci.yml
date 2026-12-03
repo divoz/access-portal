@@ -4,6 +4,20 @@ on: [push, pull_request]
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: portal
+          POSTGRES_PASSWORD: portal
+          POSTGRES_DB: portal
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U portal"
+          --health-interval 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://portal:portal@localhost:5432/portal
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -14,4 +28,8 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build --workspaces --if-present
+      - run: npx prisma migrate deploy
+        working-directory: apps/api
+      - run: npx prisma db seed
+        working-directory: apps/api
       - run: npm run test:e2e --workspace apps/api
