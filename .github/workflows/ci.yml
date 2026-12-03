@@ -25,6 +25,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npx prisma generate
+        working-directory: apps/api
       - run: npm run lint
       - run: npm test
       - run: npm run build --workspaces --if-present
