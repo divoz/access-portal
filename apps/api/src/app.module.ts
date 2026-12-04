@@ -1,9 +1,21 @@
-import { Module } from '@nestjs/common';
+import { DynamicModule, Module } from '@nestjs/common';
+import { AuditModule } from './audit/audit.module.js';
+import { AuthModule } from './auth/auth.module.js';
+import { ENV, type Env } from './config/env.js';
 import { HealthController } from './health.controller.js';
+import { PrismaModule } from './prisma/prisma.module.js';
 
-@Module({
-  imports: [],
-  controllers: [HealthController],
-  providers: [],
-})
-export class AppModule {}
+@Module({})
+export class AppModule {
+  /** Built from the checked environment, so tests can start the app with their own settings. */
+  static forRoot(env: Env): DynamicModule {
+    return {
+      module: AppModule,
+      global: true,
+      imports: [PrismaModule, AuditModule, AuthModule.register(env)],
+      controllers: [HealthController],
+      providers: [{ provide: ENV, useValue: env }],
+      exports: [ENV],
+    };
+  }
+}
