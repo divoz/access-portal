@@ -1,8 +1,28 @@
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module.js';
+import { configureApp } from './app.setup.js';
+import { loadEnv, type Env } from './config/env.js';
 
-async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
-  await app.listen(process.env.PORT ?? 4000);
+// Local development reads apps/api/.env. Real environment variables win, and
+// there is no .env file in a deployed container.
+try {
+  process.loadEnvFile();
+} catch {
+  // no .env file
 }
-await bootstrap();
+
+let env: Env;
+try {
+  env = loadEnv();
+} catch (error) {
+  console.error((error as Error).message);
+  process.exit(1);
+}
+
+const app = await NestFactory.create<NestExpressApplication>(
+  AppModule.forRoot(env),
+  { bodyParser: false },
+);
+configureApp(app, env);
+await app.listen(process.env.PORT ?? 4000);

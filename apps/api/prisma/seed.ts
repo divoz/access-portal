@@ -11,6 +11,7 @@ import {
   type RequestStatus,
   type RiskLevel,
 } from '@prisma/client';
+import { hashPassword } from '../src/auth/argon2.js';
 
 const prisma = new PrismaClient();
 
@@ -205,7 +206,17 @@ async function seedRbac() {
   }
 }
 
+/** Every seed user gets the same password, from SEED_PASSWORD in apps/api/.env. */
+function seedPassword(): string {
+  const password = process.env.SEED_PASSWORD;
+  if (!password || password.length < 8) {
+    throw new Error('Set SEED_PASSWORD (at least 8 characters) in apps/api/.env before seeding. See .env.example.');
+  }
+  return password;
+}
+
 async function seedPeople() {
+  const password = seedPassword();
   for (const name of TEAMS) {
     await prisma.team.upsert({ where: { name }, update: {}, create: { id: sid(`team:${name}`), name } });
   }
@@ -220,6 +231,8 @@ async function seedPeople() {
       teamId: teams.get(u.team)!,
       employmentType: u.employmentType,
       startedAt: new Date(u.startedAt),
+      // Hashed per user, so each gets its own salt even though the password is shared.
+      passwordHash: await hashPassword(password),
     };
     await prisma.user.upsert({
       where: { email: `${u.key}@acme.test` },

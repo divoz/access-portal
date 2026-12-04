@@ -22,18 +22,42 @@ The AI advises, the manager decides, the system grants, the admin oversees.
 
 ## Run locally
 
+Requires Node 24 and Docker Desktop.
+
 ```bash
 docker compose up -d
 npm install
 cd apps/api
+cp .env.example .env      # then set SEED_PASSWORD (at least 8 characters)
 npx prisma migrate dev
 npx prisma db seed
 cd ../..
 npm run dev:api
 ```
 
-The API runs at http://localhost:4000.
+The API runs at http://localhost:4000/api/v1.
 Check http://localhost:4000/healthz.
+
+Every seeded user (for example `priya@acme.test`, `tom@acme.test`,
+`sam@acme.test`) signs in with the `SEED_PASSWORD` you chose:
+
+```bash
+curl -i -X POST http://localhost:4000/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"priya@acme.test","password":"<your SEED_PASSWORD>"}'
+```
+
+Set `DEMO_MODE=true` in `apps/api/.env` to enable one-click sign-in as Priya,
+Tom or Sam (`POST /api/v1/auth/demo-login` with `{"persona":"priya"}`). The
+app refuses to start with demo mode on in production unless
+`ALLOW_DEMO_IN_PRODUCTION=true`.
+
+## Tests
+
+```bash
+npm test                                   # unit tests
+npm run test:e2e --workspace apps/api      # integration tests, need Postgres running and seeded
+```
 
 ## Docs
 

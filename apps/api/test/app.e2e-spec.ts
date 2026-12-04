@@ -1,29 +1,30 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { INestApplication } from '@nestjs/common';
+import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
-import { App } from 'supertest/types.js';
-import { AppModule } from './../src/app.module.js';
+import { createTestApp } from './helpers/app.js';
 
 describe('Health (e2e)', () => {
-  let app: INestApplication<App>;
+  let app: INestApplication;
 
-  beforeEach(async () => {
-    const moduleFixture: TestingModule = await Test.createTestingModule({
-      imports: [AppModule],
-    }).compile();
-
-    app = moduleFixture.createNestApplication();
-    await app.init();
+  beforeAll(async () => {
+    app = await createTestApp();
   });
 
-  it('GET /healthz returns ok', () => {
-    return request(app.getHttpServer())
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('GET /healthz returns ok, outside the /api/v1 prefix', async () => {
+    await request(app.getHttpServer())
       .get('/healthz')
       .expect(200)
       .expect({ status: 'ok' });
+    await request(app.getHttpServer()).get('/api/v1/healthz').expect(404);
   });
 
-  afterEach(async () => {
-    await app.close();
+  it('unknown routes return 404 in the API error shape', async () => {
+    await request(app.getHttpServer())
+      .get('/api/v1/nope')
+      .expect(404)
+      .expect({ error: { code: 'NOT_FOUND', message: 'Not found.' } });
   });
 });

@@ -1,5 +1,6 @@
 // Source of truth: docs/system-design.md, step 5.
-// Slice 1 covers 14 tables. Agent tables, policies and incidents come later.
+// Slice 1 covers 14 tables; slice 2 adds login_attempts. Agent tables,
+// policies and incidents come later.
 //
 // Partial unique indexes (WHERE status = 'pending', WHERE revoked_at IS NULL)
 // can't be expressed here, so they live as raw SQL in the migration.
@@ -165,6 +166,21 @@ model Session {
 
   @@index([userId])
   @@map("sessions")
+}
+
+// One row per password login attempt, used for lockout (slice 2).
+// `email` is what was typed (trimmed, lowercased), whether or not an account
+// exists, so it has no foreign key. Never holds a password.
+model LoginAttempt {
+  id          String   @id @default(uuid()) @db.Uuid
+  email       String
+  ip          String
+  succeeded   Boolean
+  attemptedAt DateTime @default(now()) @map("attempted_at") @db.Timestamptz(3)
+
+  @@index([email, attemptedAt])
+  @@index([ip, attemptedAt])
+  @@map("login_attempts")
 }
 
 // ─── Catalog ────────────────────────────────────────────────────────────────

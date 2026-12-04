@@ -129,21 +129,22 @@ Every other transition is refused. The rules live in one place, the request's do
 
 ## Step 5 — Data model
 
-Nineteen tables in five groups. The key idea: business data (requests, decisions) is kept separate from AI data (reviews, runs), so the AI can never corrupt the business record.
+Twenty tables in five groups. The key idea: business data (requests, decisions) is kept separate from AI data (reviews, runs), so the AI can never corrupt the business record.
 
-**Built so far:** slice 1 creates 14 tables: everything below except `policies`, `incidents`, `agent_runs`, `agent_steps` and `ai_reviews`, which arrive with the agent work. Primary keys are UUIDs. Requests and grants also carry an auto-incrementing `number`, shown to people as `REQ-481` and `GRANT-212`.
+**Built so far:** slice 1 creates 14 tables: everything below except `login_attempts`, `policies`, `incidents`, `agent_runs`, `agent_steps` and `ai_reviews`, which arrive with the agent work. Primary keys are UUIDs. Requests and grants also carry an auto-incrementing `number`, shown to people as `REQ-481` and `GRANT-212`. Slice 2 adds `login_attempts` for login lockout.
 
 ### People and permissions
 
 | Table              | Key columns                                                                                                                                   | Notes                                                                                                       |
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | `teams`            | id, name (unique)                                                                                                                             |                                                                                                             |
-| `users`            | id, email (unique), name, password_hash (nullable until login ships), job_title, team_id, manager_id, employment_type (employee, contractor), status, started_at | `manager_id` decides who approves. Contractor status and tenure (`started_at`) matter to policy and the agent |
+| `users`            | id, email (unique), name, password_hash (Argon2id; nullable, and a user without one can't sign in with a password), job_title, team_id, manager_id, employment_type (employee, contractor), status, started_at | `manager_id` decides who approves. Contractor status and tenure (`started_at`) matter to policy and the agent |
 | `roles`            | id, key (requester, approver, admin)                                                                                    |                                                                        |
 | `permissions`      | id, key (`request:create`, `request:decide`, `audit:read`…)                                                             | Naming: `resource:action`                                              |
 | `role_permissions` | role_id, permission_id                                                                                                  |                                                                        |
 | `user_roles`       | user_id, role_id                                                                                                        |                                                                        |
-| `sessions`         | id, user_id, token_hash, expires_at, revoked_at                                                                         | Only the hash is stored                                                |
+| `sessions`         | id, user_id, token_hash (unique), created_at, expires_at, revoked_at                                                    | Only the SHA-256 hash of the token is stored. Logout sets `revoked_at`; rows are kept |
+| `login_attempts`   | id, email, ip, succeeded, attempted_at                                                                                  | One row per password login. `email` is what was typed (trimmed, lowercased), whether or not an account exists, so no foreign key. Indexed on (email, attempted_at) and (ip, attempted_at). Never holds a password |
 
 ### Catalog and policy
 
@@ -190,13 +191,14 @@ Nineteen tables in five groups. The key idea: business data (requests, decisions
 
 ## Step 6 — API design
 
-A REST API under `/api/v1`, where every endpoint declares the permission it needs and the data scope it returns. The frontend is just one client of this API, with no business logic of its own.
+A REST API under `/api/v1`, where every endpoint declares the permission it needs and the data scope it returns. The frontend is just one client of this API, with no business logic of its own. Paths below are relative to `/api/v1`, except `GET /healthz`, which stays at the root for the load balancer.
 
 | Method and path                   | Permission                                                   | Scope and notes                                                                                     |
 | --------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
-| `POST /auth/login`                | public                                                       | Sets an httpOnly session cookie. Same response and timing whether or not the email exists           |
-| `POST /auth/logout`               | logged in                                                    | Revokes the session                                                                                 |
-| `GET /me`                         | logged in                                                    | Profile and permissions, so the UI knows what to show                                               |
+| `POST /auth/login`                | public                                                       | Body `{ email, password }`. 200 `{ user }` and sets the session cookie. Same 401 `INVALID_CREDENTIALS` response and timing for unknown email, wrong password or disabled account. 429 `TOO_MANY_ATTEMPTS` when locked out (step 7) |
+| `POST /auth/logout`               | logged in                                                    | Sets the session's `revoked_at` and clears the cookie. 204                                          |
+| `GET /auth/me`                    | logged in                                                    | `{ id, name, email, roles, permissions }`, so the UI knows what to show                             |
+| `POST /auth/demo-login`           | public, only with `DEMO_MODE=true`                           | Body `{ persona: "priya" \| "tom" \| "sam" }`. Signs in as that seeded person, no password. The route doesn't exist (404) unless demo mode is on |
 | `GET /catalog/systems`            | `catalog:read`                                               | Active systems with their access levels                                                             |
 | `POST /requests`                  | `request:create`                                             | Creates request + outbox row in one transaction. Returns 201 with status `pending`, review `queued` |
 | `GET /requests/mine`              | `request:read_own`                                           | Only the caller's requests                                                                          |
@@ -227,11 +229,21 @@ Authentication uses simple server-side sessions, so your time goes into the agen
 
 ### Authentication: sessions, not JWT
 
-- Password hashed with **Argon2id**. Login runs a dummy hash when the email doesn't exist, so response time doesn't reveal which emails are registered.
-- On login, the server creates a random 256-bit session token, stores only its SHA-256 hash in `sessions`, and sends the token in a cookie: `httpOnly; Secure; SameSite=Lax`, 8-hour expiry.
-- Each request looks up the session. Logout or revoke deletes it instantly.
+- Password hashed with **Argon2id** (m=19456, t=2, p=1). Login runs a dummy verify when the email doesn't exist or has no password, so response time doesn't reveal which emails are registered.
+- The login body is checked with Zod: email trimmed and lowercased (at most 254 characters), password 1 to 200 characters, unknown fields rejected.
+- On login, the server always creates a new random 256-bit session token, stores only its SHA-256 hash in `sessions`, and sends the token in a cookie: `sid`, `httpOnly; Secure; SameSite=Lax; Path=/`, 8-hour expiry.
+- Each request looks up the session by hash, accepting it only if it isn't revoked, hasn't expired and its user is active. Logout sets `revoked_at`, so the session stops working at once and the row stays for history.
+- Passwords and raw session tokens are never stored, logged, audited or echoed in error messages. A malformed JSON body gets a fixed error, because a parser error message would quote the body.
 - **Why not JWT?** You have one backend and one frontend on the same domain. JWTs add refresh tokens, rotation and revocation lists for no benefit here. Sessions revoke instantly and are simpler. Being able to explain _why you didn't_ use JWT is a stronger answer than using it by default.
-- Login is rate-limited per IP and per email.
+- **Lockout**, counted in `login_attempts` by the email as typed, whether or not the account exists, with the same 429 either way:
+  - 5 failures for the same email and IP in 15 minutes. A successful login from that IP resets the count, so a typo after signing in doesn't lock anyone out.
+  - 50 failures from one IP in 15 minutes, across all emails.
+  - Blocked attempts are not counted (they are audited as `login.failed` with reason `rate_limited`), so hammering a locked account doesn't extend the lockout.
+  - The client IP comes from `TRUST_PROXY`, a hop count (0 locally, 1 behind the load balancer). Never `true`, which would trust any `X-Forwarded-For` a client sends.
+  - **Known gaps:** one email attacked from many IPs is only limited per IP. A limit per email across all IPs would let anyone lock a victim out on purpose. Counting and inserting isn't atomic, so parallel requests can slip a few attempts past the limit. `login_attempts` has no clean-up job yet.
+- **Audit events:** `login.succeeded` (actor and target the user, with method `password` or `demo`), `login.failed` (actor anonymous, target the email typed), `session.revoked` (actor the user, target the session).
+- **Demo mode:** with `DEMO_MODE=true`, `POST /auth/demo-login` signs in as Priya, Tom or Sam without a password, for the public demo (docs/screens/login-with-demo-accounts.png). The app refuses to start with `DEMO_MODE=true` and `NODE_ENV=production` unless `ALLOW_DEMO_IN_PRODUCTION=true`.
+- **Seed passwords:** every seeded user gets the password from `SEED_PASSWORD` in `.env`, hashed with Argon2id.
 
 ### Authorization layer 1: permissions (RBAC)
 
