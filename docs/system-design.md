@@ -175,7 +175,7 @@ Twenty tables in five groups. The key idea: business data (requests, decisions) 
 
 | Table          | Key columns                                                                                             | Notes                                                                                |
 | -------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `audit_events` | id, occurred_at, actor_type (user, agent, system, anonymous), actor_id (nullable, no foreign key), action, target_type, target_id (text), metadata (jsonb), correlation_id | Append-only: the app's database user has no UPDATE or DELETE on it. Actions are named `resource.past_tense_verb` (`request.created`, `decision.approved`, `grant.revoked`, `login.failed`). Indexed on occurred_at, actor_id and (target_type, target_id) |
+| `audit_events` | id, occurred_at, actor_type (user, agent, system, anonymous), actor_id (nullable, no foreign key), action, target_type, target_id (text), metadata (jsonb), correlation_id | Append-only: the app's database user has no UPDATE or DELETE on it. Actions are named `resource.past_tense_verb` (`request.created`, `decision.approved`, `grant.revoked`, `login.failed`, `permission.denied`). Indexed on occurred_at, actor_id and (target_type, target_id) |
 | `outbox`       | id, type, payload, created_at, published_at                                                             | Written in the same transaction as the request; a publisher sends it to SQS (step 3) |
 
 ### Constraints and indexes worth explaining
@@ -191,7 +191,7 @@ Twenty tables in five groups. The key idea: business data (requests, decisions) 
 
 ## Step 6 — API design
 
-A REST API under `/api/v1`, where every endpoint declares the permission it needs and the data scope it returns. The frontend is just one client of this API, with no business logic of its own. Paths below are relative to `/api/v1`, except `GET /healthz`, which stays at the root for the load balancer.
+A REST API under `/api/v1`, where every endpoint declares the permission it needs and the data scope it returns. The frontend is just one client of this API, with no business logic of its own. Paths below are relative to `/api/v1`, except `GET /healthz`, which stays at the root for the load balancer. The Permission column is the route's access label (step 7): "public" is `@Public()`, "logged in" is `@Authenticated()`, and a permission key is `@RequirePermission(...)`; "or" means any one of them.
 
 | Method and path                   | Permission                                                   | Scope and notes                                                                                     |
 | --------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
@@ -199,7 +199,7 @@ A REST API under `/api/v1`, where every endpoint declares the permission it need
 | `POST /auth/logout`               | logged in                                                    | Sets the session's `revoked_at` and clears the cookie. 204                                          |
 | `GET /auth/me`                    | logged in                                                    | `{ id, name, email, roles, permissions }`, so the UI knows what to show                             |
 | `POST /auth/demo-login`           | public, only with `DEMO_MODE=true`                           | Body `{ persona: "priya" \| "tom" \| "sam" }`. Signs in as that seeded person, no password. The route doesn't exist (404) unless demo mode is on |
-| `GET /catalog/systems`            | `catalog:read`                                               | Active systems with their access levels                                                             |
+| `GET /catalog/systems`            | `catalog:read`                                               | `{ systems: [{ id, key, name, description, levels: [{ id, key, name, description, riskLevel, maxDurationDays, requiresSecuritySignoff, requestableByContractors }] }] }`. Active systems with their active levels; a system with no active level is left out. Systems by name, levels by risk then name. Levels contractors can't request are included and flagged; the rule is enforced when a request is created |
 | `POST /requests`                  | `request:create`                                             | Creates request + outbox row in one transaction. Returns 201 with status `pending`, review `queued` |
 | `GET /requests/mine`              | `request:read_own`                                           | Only the caller's requests                                                                          |
 | `POST /requests/:id/cancel`       | `request:read_own`                                           | Own request, only while pending                                                                     |
@@ -218,6 +218,7 @@ A REST API under `/api/v1`, where every endpoint declares the permission it need
 
 - **Validation:** every request body is validated with a Zod schema; unknown fields are rejected.
 - **Errors:** one shape everywhere, for example `{ "error": { "code": "ALREADY_DECIDED", "message": "…" } }`. Never a stack trace.
+- **401 vs 403 vs 404:** 401 `UNAUTHENTICATED` means no valid session. 403 `FORBIDDEN` means signed in but the route's label doesn't allow you, with the same body every time. A route-level 403 reveals nothing about records. For a record outside your scope, routes return 404 instead (for example `GET /requests/:id`), so its existence isn't confirmed.
 - **Pagination:** cursor-based (`?cursor=…&limit=50`), so it stays correct while new rows arrive.
 - **Concurrency:** decisions send `row_version`; the update only succeeds if it still matches (optimistic locking).
 - **Correlation id:** every request gets an id that travels into logs, the outbox message, the agent run and audit events, so one request can be traced across the whole system.
@@ -253,7 +254,25 @@ Authentication uses simple server-side sessions, so your time goes into the agen
 | approver  | everything above + `request:decide`                                                                               |
 | admin     | requester permissions + `request:read_all`, `grant:revoke`, `policy:write`, `audit:read`, `agent:read`, `agent:manage`. **Not** `request:decide`: separation of duties, so the people who run the system don't also approve access |
 
-In NestJS, a global guard reads a `@RequirePermission('request:decide')` decorator. **Deny by default:** a route without the decorator is rejected, so forgetting it fails safe. A test walks every registered route and asserts each one is either decorated or explicitly marked `@Public()`.
+The permission keys are one typed list in the code (`src/access/permissions.ts`). The seed creates exactly those keys, and a misspelt key fails to compile.
+
+**Access labels.** Every route method carries exactly one label:
+
+| Label | Who may call the route |
+| --- | --- |
+| `@Public()` | Anyone, signed in or not: `GET /healthz`, `POST /auth/login`, `POST /auth/demo-login` |
+| `@Authenticated()` | Any signed-in user: `GET /auth/me`, `POST /auth/logout` |
+| `@RequirePermission('a', 'b', …)` | A signed-in user holding **any one** of the listed permissions. At least one permission is required |
+
+- **Deny by default.** A route with no label is reachable by nobody, admins included: 401 without a session, 403 with one. Forgetting the label fails safe.
+- **Labels go on methods only, never on a controller.** A class-level `@Public()` would silently expose every method added to that controller later. The labels are method decorators, guards read only the route method, and a test fails if a controller carries one.
+- **Two global guards, in a fixed order**, both registered in `AccessModule`:
+  1. `SessionGuard` (who are you?) skips `@Public()` routes; otherwise it needs a valid session or answers 401.
+  2. `PermissionGuard` (may you?) applies the label, or answers 403.
+- **Permissions are loaded from the database on every request**, with no cache, so a role change applies on the user's next request. This costs two queries per guarded request (session, then permissions), which is fine at this scale. `PermissionService.forUser` is the single rule, used by both `GET /auth/me` and `PermissionGuard`, so the UI sees exactly what the API enforces.
+- **Every 403 is audited** as `permission.denied`: the actor is the user; `metadata` holds the method, the route's path *pattern* (for example `/api/v1/requests/:id`, never the URL as requested, which can carry query strings, ids or tokens) and the required permissions. If that audit write fails, the error is logged and the request is still denied. A 401 is not audited.
+- **The route-label test** (`test/route-labels.e2e-spec.ts`) walks every route the app registers and fails if any has no label or more than one, if a controller has a label, or if a route names a permission missing from the database.
+- **Known gap:** a signed-in user can fill the audit log by repeatedly hitting routes they may not use. Per-user rate limiting comes later.
 
 ### Authorization layer 2: ownership and relationships
 

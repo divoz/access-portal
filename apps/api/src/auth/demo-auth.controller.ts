@@ -1,6 +1,6 @@
 import { Body, Controller, HttpCode, Post, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { Public } from '../common/public.decorator.js';
+import { Public } from '../access/access.decorators.js';
 import { ZodBodyPipe } from '../common/zod-body.pipe.js';
 import { clientIp, startSession } from './auth.controller.js';
 import { demoLoginSchema, type DemoLoginInput } from './auth.schemas.js';

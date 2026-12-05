@@ -1,11 +1,14 @@
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { ApiError } from '../common/api-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+
 import {
   AuthenticatedRequest,
   hashSessionToken,
   SESSION_COOKIE,
 } from './session.js';
+import { Reflector } from '@nestjs/core';
+import { IS_PUBLIC } from '../access/access.decorators.js';
 
 /**
  * Lets a request through only with a valid session cookie.
@@ -16,10 +19,17 @@ import {
 
 @Injectable()
 export class SessionGuard implements CanActivate {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly reflector: Reflector,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<AuthenticatedRequest>();
+
+    if (this.reflector.get(IS_PUBLIC, context.getHandler())) {
+      return true;
+    }
 
     // Read the session token from the cookie
     const token = req.cookies?.[SESSION_COOKIE];
