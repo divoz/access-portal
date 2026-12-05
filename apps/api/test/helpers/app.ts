@@ -1,9 +1,19 @@
 import 'dotenv/config';
-import { Test } from '@nestjs/testing';
+import type { Type } from '@nestjs/common';
+import { Test, type TestingModuleBuilder } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/app.setup.js';
 import { loadEnv } from '../../src/config/env.js';
+
+export interface TestAppOptions {
+  /** Let Nest log (off by default to keep test output readable). */
+  logs?: boolean;
+  /** Test-only controllers, e.g. TestRoutesController. Never in the real app. */
+  extraControllers?: Type[];
+  /** Change providers before the app is built, e.g. to make a service fail. */
+  customize?: (builder: TestingModuleBuilder) => TestingModuleBuilder;
+}
 
 /**
  * Starts the app the way main.ts does. Tests run behind one trusted proxy
@@ -12,7 +22,7 @@ import { loadEnv } from '../../src/config/env.js';
  */
 export async function createTestApp(
   overrides: Record<string, string | undefined> = {},
-  { logs = false }: { logs?: boolean } = {},
+  { logs = false, extraControllers = [], customize }: TestAppOptions = {},
 ) {
   const env = loadEnv({
     ...process.env,
@@ -20,9 +30,12 @@ export async function createTestApp(
     TRUST_PROXY: '1',
     ...overrides,
   });
-  const moduleRef = await Test.createTestingModule({
+  let builder = Test.createTestingModule({
     imports: [AppModule.forRoot(env)],
-  }).compile();
+    controllers: extraControllers,
+  });
+  if (customize) builder = customize(builder);
+  const moduleRef = await builder.compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>({
     bodyParser: false,
     ...(logs ? {} : { logger: false }),

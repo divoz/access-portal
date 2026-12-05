@@ -6,10 +6,9 @@ import {
   Post,
   Req,
   Res,
-  UseGuards,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { Public } from '../common/public.decorator.js';
+import { Authenticated, Public } from '../access/access.decorators.js';
 import { ZodBodyPipe } from '../common/zod-body.pipe.js';
 import { loginSchema, type LoginInput } from './auth.schemas.js';
 import { AuthService, type LoginResult } from './auth.service.js';
@@ -20,7 +19,6 @@ import {
   SESSION_TTL_MS,
   type AuthContext,
 } from './session.js';
-import { SessionGuard } from './session.guard.js';
 
 /** Client IP after the configured number of trusted proxies (TRUST_PROXY). */
 export const clientIp = (req: Request) =>
@@ -52,7 +50,7 @@ export class AuthController {
 
   @Post('logout')
   @HttpCode(204)
-  @UseGuards(SessionGuard)
+  @Authenticated()
   async logout(
     @CurrentAuth() auth: AuthContext,
     @Res({ passthrough: true }) res: Response,
@@ -62,7 +60,7 @@ export class AuthController {
   }
 
   @Get('me')
-  @UseGuards(SessionGuard)
+  @Authenticated()
   me(@CurrentAuth() auth: AuthContext) {
     return this.auth.me(auth.userId);
   }

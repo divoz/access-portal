@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { PermissionService } from '../access/permission.service.js';
 import { ApiError } from '../common/api-error.js';
 import { AuditService } from '../audit/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -36,6 +37,7 @@ export class AuthService {
     private readonly passwords: PasswordService,
     private readonly sessions: SessionService,
     private readonly throttle: LoginThrottleService,
+    private readonly access: PermissionService,
   ) {}
 
   async login(
@@ -157,35 +159,13 @@ export class AuthService {
   async me(userId: string) {
     const user = await this.prisma.user.findFirst({
       where: { id: userId, status: 'active' },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        roles: {
-          select: {
-            role: {
-              select: {
-                key: true,
-                permissions: {
-                  select: { permission: { select: { key: true } } },
-                },
-              },
-            },
-          },
-        },
-      },
+      select: { id: true, name: true, email: true },
     });
     if (!user)
       throw new ApiError(401, 'UNAUTHENTICATED', 'Sign in to continue.');
 
-    const roles = user.roles.map((r) => r.role.key).sort();
-    const permissions = [
-      ...new Set(
-        user.roles.flatMap((r) =>
-          r.role.permissions.map((p) => p.permission.key),
-        ),
-      ),
-    ].sort();
+    // Same rule PermissionGuard uses, so the UI sees what the API enforces.
+    const { roles, permissions } = await this.access.forUser(user.id);
     return {
       id: user.id,
       name: user.name,

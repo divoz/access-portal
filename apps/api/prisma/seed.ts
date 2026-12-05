@@ -12,6 +12,7 @@ import {
   type RiskLevel,
 } from '@prisma/client';
 import { hashPassword } from '../src/auth/argon2.js';
+import { PERMISSIONS, type Permission } from '../src/access/permissions.js';
 
 const prisma = new PrismaClient();
 
@@ -30,8 +31,8 @@ const after = (d: Date, ms: number) => new Date(d.getTime() + ms);
 
 // ─── RBAC (docs/system-design.md step 7) ────────────────────────────────────
 
-const REQUESTER = ['catalog:read', 'request:create', 'request:read_own', 'grant:read_own'];
-const ROLE_PERMISSIONS: Record<string, string[]> = {
+const REQUESTER: Permission[] = ['catalog:read', 'request:create', 'request:read_own', 'grant:read_own'];
+const ROLE_PERMISSIONS: Record<string, Permission[]> = {
   requester: REQUESTER,
   approver: [...REQUESTER, 'request:decide'],
   // Separation of duties: admins run the system but don't decide requests.
@@ -190,7 +191,8 @@ const REQUESTS: SeedRequest[] = (() => {
 // ─── Seeding ────────────────────────────────────────────────────────────────
 
 async function seedRbac() {
-  const allKeys = [...new Set(Object.values(ROLE_PERMISSIONS).flat())];
+  // Every key the code knows (src/access/permissions.ts), even if no role holds it yet.
+  const allKeys = PERMISSIONS;
   for (const key of allKeys) {
     await prisma.permission.upsert({ where: { key }, update: {}, create: { id: sid(`perm:${key}`), key } });
   }
