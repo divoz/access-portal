@@ -5,7 +5,9 @@ import { AuthModule } from './auth/auth.module.js';
 import { CatalogModule } from './catalog/catalog.module.js';
 import { ENV, type Env } from './config/env.js';
 import { HealthController } from './health.controller.js';
+import { OutboxModule } from './outbox/outbox.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
+import { RequestsModule } from './requests/requests.module.js';
 
 @Module({})
 export class AppModule {
@@ -17,9 +19,11 @@ export class AppModule {
       imports: [
         PrismaModule,
         AuditModule,
+        OutboxModule,
         AccessModule,
         AuthModule.register(env),
         CatalogModule,
+        RequestsModule,
       ],
       controllers: [HealthController],
       providers: [{ provide: ENV, useValue: env }],

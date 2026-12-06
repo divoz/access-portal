@@ -1,3 +1,6 @@
+<!-- These are icon options: (▫️,▸,◦,✅,🔄,·,→,➖,☑️,✨,🚀,🔍,🔑,📦,🛠️,🔧,🟨,💥,🧩,❗️,❌,🔚,🧠) -->
+<!--  ![WIP](https://img.shields.io/badge/status-in--progress-yellow) -->
+
 # Access Request Portal
 
 ![WIP](https://img.shields.io/badge/status-in--progress-yellow)
@@ -6,7 +9,14 @@ Employees request access to company systems. An AI agent investigates each
 request against company policy and recommends a decision; a manager makes
 the final call. Built with RBAC, audit logging and prompt-injection defences.
 
-**Status:** milestone 2 of 8 in progress: core backend (schema, login, RBAC)
+**Status:** Milestone 2 of 8 (core backend): slices 1–4 of 6 done
+
+- [x] Schema
+- [x] Login and sessions
+- [x] Deny-by-default RBAC
+- [x] Requests
+- [ ] Approvals and grants
+- [ ] Audit log and expiry
 
 **Stack:** NestJS, PostgreSQL, Prisma, Zod, Vitest. Coming: React, Anthropic API,
 AWS + Terraform
