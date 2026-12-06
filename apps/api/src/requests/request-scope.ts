@@ -9,8 +9,9 @@ import type { Prisma } from '@prisma/client';
  * so a request outside the scope is simply not found (404, never 403), and
  * nothing is loaded before the rule applies.
  *
- * TODO(maintainer): security-critical, written by the maintainer (CLAUDE.md).
- * Until then this stub matches nothing, so every lookup returns 404.
+ * Written by hand (security-critical, see CLAUDE.md).
+ * Admins return early with {}: Prisma ignores an empty {} inside an OR,
+ * so pushing it into the rules would NOT give "everything".
  * Return an OR of these three rules; a user matching none sees nothing:
  *
  * (a) Own request: the user holds 'request:read_own' AND
@@ -35,12 +36,12 @@ export function requestVisibleTo(
   userId: string,
   permissions: readonly string[],
 ): Prisma.AccessRequestWhereInput {
-  const rules: Prisma.AccessRequestWhereInput[] = [];
-
   // admin: every request
   if (permissions.includes('request:read_all')) {
     return {};
   }
+
+  const rules: Prisma.AccessRequestWhereInput[] = [];
 
   // my own requests
   if (permissions.includes('request:read_own')) {
