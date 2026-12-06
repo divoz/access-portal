@@ -38,18 +38,20 @@ const ids = { priya: '', tom: '', sam: '', tester: '' };
 const tokens = { priya: '', tom: '', sam: '' };
 let testerEmail: string;
 let requesterRoleId: string;
-const sessionUserIds: string[] = [];
+// Only the sessions this file created: other test files run in parallel and
+// hold their own sessions for the same seeded users.
+const sessionIds: string[] = [];
 
 async function sessionFor(userId: string): Promise<string> {
   const token = `test-${randomUUID()}-${randomUUID()}`;
-  await prisma.session.create({
+  const session = await prisma.session.create({
     data: {
       userId,
       tokenHash: hashSessionToken(token),
       expiresAt: new Date(Date.now() + 60 * 60 * 1000),
     },
   });
-  sessionUserIds.push(userId);
+  sessionIds.push(session.id);
   return token;
 }
 
@@ -135,7 +137,7 @@ afterAll(async () => {
   await app.close();
   // Audit events are append-only and stay.
   await prisma.session.deleteMany({
-    where: { userId: { in: sessionUserIds } },
+    where: { id: { in: sessionIds } },
   });
   await prisma.accessLevel.deleteMany({
     where: { system: { ownerTeamId: teamId } },

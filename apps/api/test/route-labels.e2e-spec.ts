@@ -87,6 +87,10 @@ it('finds the known routes (so the scan itself works)', () => {
       'GET auth/me',
       'POST auth/demo-login',
       'GET catalog/systems',
+      'POST requests',
+      'GET requests/mine',
+      'GET requests/:id',
+      'POST requests/:id/cancel',
     ]),
   );
 });

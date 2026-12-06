@@ -127,6 +127,10 @@ The access request is the centre of the domain, and it has **two separate state 
 
 Every other transition is refused. The rules live in one place, the request's domain service, and each transition writes an audit event in the same transaction.
 
+- **In code:** `src/requests/request-status.ts` holds the allowed request moves (`pending` → `approved`, `rejected` or `cancelled`) and nothing else. Status-changing updates take their `WHERE status IN (…)` from it, so the update and the rule can't disagree. Who may make a move is part of that same query (for a cancel, `requester_id = me`).
+- **Every status change increments `row_version`**, a cancel included, so the optimistic lock (step 6) sees any change.
+- **A cancel leaves `review_status` as it is** and writes no outbox message. The worker (milestone 4) must check the request is still `pending` before and during a review, and stop if not (step 13).
+
 ## Step 5 — Data model
 
 Twenty tables in five groups. The key idea: business data (requests, decisions) is kept separate from AI data (reviews, runs), so the AI can never corrupt the business record.
@@ -200,11 +204,11 @@ A REST API under `/api/v1`, where every endpoint declares the permission it need
 | `GET /auth/me`                    | logged in                                                    | `{ id, name, email, roles, permissions }`, so the UI knows what to show                             |
 | `POST /auth/demo-login`           | public, only with `DEMO_MODE=true`                           | Body `{ persona: "priya" \| "tom" \| "sam" }`. Signs in as that seeded person, no password. The route doesn't exist (404) unless demo mode is on |
 | `GET /catalog/systems`            | `catalog:read`                                               | `{ systems: [{ id, key, name, description, levels: [{ id, key, name, description, riskLevel, maxDurationDays, requiresSecuritySignoff, requestableByContractors }] }] }`. Active systems with their active levels; a system with no active level is left out. Systems by name, levels by risk then name. Levels contractors can't request are included and flagged; the rule is enforced when a request is created |
-| `POST /requests`                  | `request:create`                                             | Creates request + outbox row in one transaction. Returns 201 with status `pending`, review `queued` |
-| `GET /requests/mine`              | `request:read_own`                                           | Only the caller's requests                                                                          |
-| `POST /requests/:id/cancel`       | `request:read_own`                                           | Own request, only while pending                                                                     |
+| `POST /requests`                  | `request:create`                                             | Body `{ accessLevelId, durationDays, justification }` (UUID; integer ≥ 1; trimmed, 20–1,000 characters; unknown fields rejected), else 400 `VALIDATION_FAILED`. 422 when the level doesn't exist or it or its system is inactive (`ACCESS_LEVEL_UNAVAILABLE`), a contractor asks for a level with `requestable_by_contractors = false` (`NOT_REQUESTABLE_BY_CONTRACTORS`), or the duration is over the level's `max_duration_days` (`DURATION_TOO_LONG`). `requires_security_signoff` does not block submitting; it blocks approval. Writes the request, an outbox row (`request.created`, payload `{ requestId, number }`) and an audit event (`request.created`) in one transaction. 201 `{ request }` with status `pending`, review `queued`. A second pending request for the same level: 409 `DUPLICATE_PENDING_REQUEST` with `details: { requestId, number }` of the existing one |
+| `GET /requests/mine`              | `request:read_own`                                           | Only the caller's requests, newest first. `?limit=` 1–50 (default 20), `?cursor=` from the previous page; anything else is 400. 200 `{ requests: [{ id, number, status, reviewStatus, durationDays, createdAt, system: { id, name }, level: { id, name, riskLevel }, decision: { outcome, comment } \| null }], nextCursor }`; `nextCursor` is null on the last page |
+| `POST /requests/:id/cancel`       | `request:read_own`                                           | One conditional update: `WHERE id AND requester_id = me AND status = 'pending'`, writing `request.cancelled` to the audit log in the same transaction. 200 `{ request }`. Not yours, missing or not a UUID: 404. Yours but no longer pending: 409 `REQUEST_NOT_PENDING` |
 | `GET /approvals`                  | `request:decide`                                             | Pending requests where requester's manager is the caller, with AI review attached                   |
-| `GET /requests/:id`               | `request:read_own` or `request:decide` or `request:read_all` | 404 if outside the caller's scope (not 403, which would confirm it exists)                          |
+| `GET /requests/:id`               | `request:read_own` or `request:decide` or `request:read_all` | 200 `{ request }`: the `/mine` fields plus `justification`, `rowVersion`, `requester { id, name, jobTitle }`, `level.requiresSecuritySignoff` and `decision { outcome, comment, approverName, createdAt }`. 404 if outside the caller's scope (step 7, layer 2), missing or not a UUID; never 403, which would confirm it exists |
 | `POST /requests/:id/decision`     | `request:decide`                                             | Body: outcome, comment, row_version. 409 if someone decided first. 403 if own request               |
 | `GET /grants/mine`                | `grant:read_own`                                             | Caller's active access                                                                              |
 | `POST /grants/:id/revoke`         | `grant:revoke`                                               | Admin only                                                                                          |
@@ -217,12 +221,13 @@ A REST API under `/api/v1`, where every endpoint declares the permission it need
 ### Conventions
 
 - **Validation:** every request body is validated with a Zod schema; unknown fields are rejected.
-- **Errors:** one shape everywhere, for example `{ "error": { "code": "ALREADY_DECIDED", "message": "…" } }`. Never a stack trace.
+- **Errors:** one shape everywhere, for example `{ "error": { "code": "ALREADY_DECIDED", "message": "…" } }`. Never a stack trace. When the client needs data to act on, the error carries an optional `details` object, for example `{ "error": { "code": "DUPLICATE_PENDING_REQUEST", "message": "…", "details": { "requestId": "…", "number": 481 } } }`. Neither the message nor the details ever echo request input.
+- **Status codes:** 400 `VALIDATION_FAILED` when the body or query has the wrong shape (checked by Zod, no database needed). 422 when the shape is fine but a business rule fails, which needs the database. 409 when the request conflicts with the current state of a record (a duplicate, a request no longer pending, someone decided first).
 - **401 vs 403 vs 404:** 401 `UNAUTHENTICATED` means no valid session. 403 `FORBIDDEN` means signed in but the route's label doesn't allow you, with the same body every time. A route-level 403 reveals nothing about records. For a record outside your scope, routes return 404 instead (for example `GET /requests/:id`), so its existence isn't confirmed.
-- **Pagination:** cursor-based (`?cursor=…&limit=50`), so it stays correct while new rows arrive.
+- **Pagination:** cursor-based (`?cursor=…&limit=50`), so it stays correct while new rows arrive. The cursor is opaque (base64url of the last row's sort keys, `created_at` and `number`), turned into an explicit `WHERE` alongside the caller's scope. It never holds another row's id, so it can't be used to probe records outside the scope. A garbled cursor is a 400.
 - **Concurrency:** decisions send `row_version`; the update only succeeds if it still matches (optimistic locking).
-- **Correlation id:** every request gets an id that travels into logs, the outbox message, the agent run and audit events, so one request can be traced across the whole system.
-- **Idempotency:** `POST /requests` accepts an `Idempotency-Key` header so a double-click doesn't create two requests.
+- **Correlation id:** every request gets an id that travels into logs, the outbox message, the agent run and audit events, so one request can be traced across the whole system. **Not built yet:** `audit_events.correlation_id` is null and outbox payloads carry none.
+- **Idempotency (deferred, known gap):** `POST /requests` is meant to accept an `Idempotency-Key` header, so a retried submit returns the first response. Not built yet: a double-click currently creates one request and gets a 409 `DUPLICATE_PENDING_REQUEST` for the second, with the first request's id in `details`. The partial unique index means a duplicate can never be stored either way.
 
 ## Step 7 — Authentication and RBAC
 
@@ -278,9 +283,12 @@ The permission keys are one typed list in the code (`src/access/permissions.ts`)
 
 Permissions say _what kind_ of action you may take; this layer says _which records_. It lives in the service, inside the database query:
 
-- A requester sees requests where `requester_id = me`.
+- A requester sees requests where `requester_id = me`, and needs `request:read_own` for it: RBAC and ownership both apply.
+- An approver (`request:decide`) sees the requests of their reports, `requester.manager_id = me`, in every status, using the requester's current manager.
 - An approver decides only where the requester's `manager_id = me` **and** `requester_id != me`.
-- An admin sees everything.
+- An admin (`request:read_all`) sees everything.
+
+For `GET /requests/:id` these three rules are one function, `requestVisibleTo(userId, permissions)` in `src/requests/request-scope.ts`, returning the Prisma `WHERE` that is ANDed with the id. A user matching none of the rules gets a `WHERE` that matches nothing, and so a 404.
 
 Putting the scope inside the query (`WHERE requester_id = $me`) instead of loading the record and checking afterwards means a missing check returns nothing rather than leaking data.
 
@@ -564,7 +572,7 @@ Each case below has a decided behaviour for version 1. Each one is also a test y
 | Requester has no manager                 | Request goes to the admin queue                                                   |
 | Manager requests access for themselves   | Their own manager approves; self-approval blocked                                 |
 | Requester changes team while pending     | Approver is worked out at decision time, from the current `manager_id`            |
-| Same request submitted twice             | Unique partial index returns 409 with the existing request                        |
+| Same request submitted twice             | Unique partial index returns 409 with the existing request's id and number in `details`; the failed transaction writes nothing. Until `Idempotency-Key` exists (step 6), this is also what a double-click gets |
 | Two approvers or two tabs decide at once | Optimistic lock: the second gets 409 "already decided"                            |
 | Agent finishes after the human decided   | Review saved for evals; request unchanged                                         |
 | Anthropic API down                       | Retries, then DLQ; review status `failed`; approver decides without it            |
@@ -573,7 +581,7 @@ Each case below has a decided behaviour for version 1. Each one is also a test y
 | Expiry job runs twice or late            | Idempotent: only revokes grants where `expires_at < now` and not yet revoked      |
 | Justification in another language        | Accepted; add 2 non-English cases to the eval set                                 |
 | Very long or empty justification         | Rejected by validation: 20 to 1,000 characters                                    |
-| Requester cancels while the agent runs   | Request cancelled; worker sees the status and stops early                         |
+| Requester cancels while the agent runs   | Request cancelled (`review_status` unchanged, no outbox message); worker sees the status and stops early |
 
 ## Step 14 — Implementation plan
 

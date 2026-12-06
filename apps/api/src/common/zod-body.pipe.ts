@@ -3,14 +3,18 @@ import type { z } from 'zod';
 import { ApiError } from './api-error.js';
 
 /**
- * Validates a request body with a Zod schema. On failure the message names the
- * fields only, never their values, so a password can't leak into a response.
+ * Validates a request body (or, with `what = 'query'`, a query string) with a
+ * Zod schema. On failure the message names the fields only, never their
+ * values, so a password can't leak into a response.
  */
 export class ZodBodyPipe<S extends z.ZodType> implements PipeTransform<
   unknown,
   z.output<S>
 > {
-  constructor(private readonly schema: S) {}
+  constructor(
+    private readonly schema: S,
+    private readonly what = 'request body',
+  ) {}
 
   transform(value: unknown): z.output<S> {
     const result = this.schema.safeParse(value);
@@ -25,7 +29,7 @@ export class ZodBodyPipe<S extends z.ZodType> implements PipeTransform<
     throw new ApiError(
       400,
       'VALIDATION_FAILED',
-      `Invalid request body: ${[...fields].join(', ')}.`,
+      `Invalid ${this.what}: ${[...fields].join(', ')}.`,
     );
   }
 }
