@@ -9,13 +9,13 @@ Employees request access to company systems. An AI agent investigates each
 request against company policy and recommends a decision; a manager makes
 the final call. Built with RBAC, audit logging and prompt-injection defences.
 
-**Status:** Milestone 2 of 8 (core backend): slices 1–4 of 6 done
+**Status:** Milestone 2 of 8 (core backend): slices 1–5 of 6 done
 
 - [x] Schema
 - [x] Login and sessions
 - [x] Deny-by-default RBAC
 - [x] Requests
-- [ ] Approvals and grants
+- [x] Approvals and grants
 - [ ] Audit log and expiry
 
 **Stack:** NestJS, PostgreSQL, Prisma, Zod, Vitest. Coming: React, Anthropic API,
@@ -61,6 +61,10 @@ Set `DEMO_MODE=true` in `apps/api/.env` to enable one-click sign-in as Priya,
 Tom or Sam (`POST /api/v1/auth/demo-login` with `{"persona":"priya"}`). The
 app refuses to start with demo mode on in production unless
 `ALLOW_DEMO_IN_PRODUCTION=true`.
+
+After pulling changes, run `npx prisma migrate dev` and `npx prisma db seed`
+again in `apps/api`: permissions are created by the seed, so a new permission
+(for example `request:decide_unmanaged`) only exists once it has run.
 
 ## Tests
 

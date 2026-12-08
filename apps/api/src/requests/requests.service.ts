@@ -5,6 +5,11 @@ import { AuditService } from '../audit/audit.service.js';
 import { ApiError } from '../common/api-error.js';
 import { OutboxService } from '../outbox/outbox.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import {
+  hardChecks,
+  HARD_CHECK_LEVEL_SELECT,
+  HARD_CHECK_REQUESTER_SELECT,
+} from './hard-checks.js';
 import { requestVisibleTo } from './request-scope.js';
 import { statusesThatCanMoveTo } from './request-status.js';
 import {
@@ -34,7 +39,7 @@ const SUMMARY_SELECT = {
 } satisfies Prisma.AccessRequestSelect;
 
 // GET /requests/:id adds what an approver needs to judge the request.
-const DETAIL_SELECT = {
+export const DETAIL_SELECT = {
   ...SUMMARY_SELECT,
   justification: true,
   rowVersion: true,
@@ -82,7 +87,7 @@ function toSummary(r: SummaryRow) {
   };
 }
 
-function toDetail(r: DetailRow) {
+export function toDetail(r: DetailRow) {
   return {
     ...toSummary(r),
     justification: r.justification,
@@ -106,7 +111,7 @@ function toDetail(r: DetailRow) {
 }
 
 /** Audit metadata, in the seed's shape. Never the justification. */
-const auditMetadata = (r: SummaryRow) => ({
+export const auditMetadata = (r: SummaryRow) => ({
   request: `REQ-${r.number}`,
   level: `${r.accessLevel.system.key}/${r.accessLevel.key}`,
   durationDays: r.durationDays,
@@ -154,14 +159,9 @@ export class RequestsService {
       return await this.prisma.$transaction(async (tx) => {
         const level = await tx.accessLevel.findUnique({
           where: { id: input.accessLevelId },
-          select: {
-            active: true,
-            maxDurationDays: true,
-            requestableByContractors: true,
-            system: { select: { active: true } },
-          },
+          select: HARD_CHECK_LEVEL_SELECT,
         });
-        if (!level || !level.active || !level.system.active) {
+        if (!level) {
           throw new ApiError(
             422,
             'ACCESS_LEVEL_UNAVAILABLE',
@@ -170,25 +170,20 @@ export class RequestsService {
         }
         const requester = await tx.user.findUniqueOrThrow({
           where: { id: userId },
-          select: { employmentType: true },
+          select: HARD_CHECK_REQUESTER_SELECT,
         });
-        if (
-          requester.employmentType === 'contractor' &&
-          !level.requestableByContractors
-        ) {
-          throw new ApiError(
-            422,
-            'NOT_REQUESTABLE_BY_CONTRACTORS',
-            'Contractors cannot request this access level.',
-          );
-        }
-        if (input.durationDays > level.maxDurationDays) {
-          throw new ApiError(
-            422,
-            'DURATION_TOO_LONG',
-            `This access level can be granted for at most ${level.maxDurationDays} days.`,
-          );
-        }
+        // Submit-stage rules only; whether the user already holds the level
+        // is checked at approval.
+        const [blocker] = hardChecks(
+          {
+            level,
+            requester,
+            durationDays: input.durationDays,
+            hasActiveGrant: false,
+          },
+          'submit',
+        );
+        if (blocker) throw new ApiError(422, blocker.code, blocker.message);
 
         const created = await tx.accessRequest.create({
           data: {

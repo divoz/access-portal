@@ -16,7 +16,8 @@ let levelId: string;
 
 function expectUniqueViolation(promise: Promise<unknown>) {
   return expect(promise).rejects.toSatisfy(
-    (e) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002',
+    (e) =>
+      e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002',
   );
 }
 
@@ -33,7 +34,8 @@ function newRequest(status: 'pending' | 'approved' | 'cancelled' = 'pending') {
 }
 
 beforeAll(async () => {
-  teamId = (await prisma.team.create({ data: { name: `test-team-${run}` } })).id;
+  teamId = (await prisma.team.create({ data: { name: `test-team-${run}` } }))
+    .id;
   const user = (key: string) =>
     prisma.user.create({
       data: {
@@ -49,12 +51,24 @@ beforeAll(async () => {
   requesterId = (await user('requester')).id;
   systemId = (
     await prisma.system.create({
-      data: { key: `test-system-${run}`, name: 'Test system', description: 'Test', ownerTeamId: teamId },
+      data: {
+        key: `test-system-${run}`,
+        name: 'Test system',
+        description: 'Test',
+        ownerTeamId: teamId,
+      },
     })
   ).id;
   levelId = (
     await prisma.accessLevel.create({
-      data: { systemId, key: 'read', name: 'Read-only', description: 'Test', riskLevel: 'low', maxDurationDays: 14 },
+      data: {
+        systemId,
+        key: 'read',
+        name: 'Read-only',
+        description: 'Test',
+        riskLevel: 'low',
+        maxDurationDays: 14,
+      },
     })
   ).id;
 });
@@ -85,7 +99,10 @@ describe('access_requests: one pending request per user + level', () => {
 
   it('allows a new pending request once the earlier one is no longer pending', async () => {
     const first = await newRequest();
-    await prisma.accessRequest.update({ where: { id: first.id }, data: { status: 'cancelled' } });
+    await prisma.accessRequest.update({
+      where: { id: first.id },
+      data: { status: 'cancelled' },
+    });
     await expect(newRequest()).resolves.toMatchObject({ status: 'pending' });
   });
 });
@@ -94,10 +111,43 @@ describe('decisions: one decision per request', () => {
   it('rejects a second decision for the same request', async () => {
     const request = await newRequest();
     const decide = (outcome: 'approved' | 'rejected') =>
-      prisma.decision.create({ data: { requestId: request.id, approverId, outcome } });
+      prisma.decision.create({
+        data: { requestId: request.id, approverId, outcome },
+      });
 
     await decide('approved');
     await expectUniqueViolation(decide('rejected'));
+  });
+});
+
+describe('decisions: no self-approval (trigger decisions_no_self_approval)', () => {
+  it('rejects a decision whose approver is the requester', async () => {
+    const request = await newRequest();
+    await expect(
+      prisma.decision.create({
+        data: {
+          requestId: request.id,
+          approverId: requesterId,
+          outcome: 'approved',
+        },
+      }),
+    ).rejects.toThrow(/self-approval blocked/);
+    expect(
+      await prisma.decision.count({ where: { requestId: request.id } }),
+    ).toBe(0);
+  });
+
+  it('rejects moving an existing decision onto the requester', async () => {
+    const request = await newRequest();
+    const decision = await prisma.decision.create({
+      data: { requestId: request.id, approverId, outcome: 'approved' },
+    });
+    await expect(
+      prisma.decision.update({
+        where: { id: decision.id },
+        data: { approverId: requesterId },
+      }),
+    ).rejects.toThrow(/self-approval blocked/);
   });
 });
 

@@ -14,8 +14,8 @@ import { PrismaClient } from '@prisma/client';
 import request from 'supertest';
 import { AuditService } from '../src/audit/audit.service.js';
 import { hashPassword } from '../src/auth/argon2.js';
-import { hashSessionToken } from '../src/auth/session.js';
 import { createTestApp } from './helpers/app.js';
+import { testSessions } from './helpers/session.js';
 import { TestRoutesController } from './helpers/test-routes.controller.js';
 
 const prisma = new PrismaClient();
@@ -38,22 +38,8 @@ const ids = { priya: '', tom: '', sam: '', tester: '' };
 const tokens = { priya: '', tom: '', sam: '' };
 let testerEmail: string;
 let requesterRoleId: string;
-// Only the sessions this file created: other test files run in parallel and
-// hold their own sessions for the same seeded users.
-const sessionIds: string[] = [];
-
-async function sessionFor(userId: string): Promise<string> {
-  const token = `test-${randomUUID()}-${randomUUID()}`;
-  const session = await prisma.session.create({
-    data: {
-      userId,
-      tokenHash: hashSessionToken(token),
-      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
-    },
-  });
-  sessionIds.push(session.id);
-  return token;
-}
+const sessions = testSessions(prisma);
+const { sessionFor } = sessions;
 
 function get(path: string, token?: string, target = app) {
   const req = request(target.getHttpServer()).get(path);
@@ -136,9 +122,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await app.close();
   // Audit events are append-only and stay.
-  await prisma.session.deleteMany({
-    where: { id: { in: sessionIds } },
-  });
+  await sessions.deleteAll();
   await prisma.accessLevel.deleteMany({
     where: { system: { ownerTeamId: teamId } },
   });

@@ -33,7 +33,7 @@ A person can hold more than one role: a manager is both a requester and an appro
 2. A requester picks a system and access level from the catalog, sets a duration, writes a justification and submits.
 3. On submit, the agent reviews the request in the background and stores a recommendation: approve, reject or needs human review, with reasoning and cited policies.
 4. The approver sees a queue of pending requests from their team, each with the AI recommendation.
-5. The approver approves or rejects with an optional comment. The decision is final.
+5. The approver approves (comment optional) or rejects (comment required). The decision is final.
 6. An approved request becomes an access grant with an expiry date. A scheduled job expires grants automatically.
 7. Admins can revoke a grant, edit the catalog and edit policies.
 8. Every important action writes an audit event.
@@ -118,8 +118,8 @@ The access request is the centre of the domain, and it has **two separate state 
 
 | From         | To           | Who        | Condition                                                            |
 | ------------ | ------------ | ---------- | -------------------------------------------------------------------- |
-| Pending      | Approved     | Approver   | Requester's manager, not self, row version matches, hard checks pass |
-| Pending      | Rejected     | Approver   | Requester's manager, not self, row version matches                   |
+| Pending      | Approved     | Approver   | Requester's manager (or an admin, if the requester has no manager), not self, row version matches, hard checks pass |
+| Pending      | Rejected     | Approver   | Requester's manager (or an admin, if the requester has no manager), not self, row version matches                   |
 | Pending      | Cancelled    | Requester  | Own request                                                          |
 | Approved     | Grant active | System     | Same transaction as the approval                                     |
 | Grant active | Expired      | Expiry job | `expires_at` has passed                                              |
@@ -131,11 +131,23 @@ Every other transition is refused. The rules live in one place, the request's do
 - **Every status change increments `row_version`**, a cancel included, so the optimistic lock (step 6) sees any change.
 - **A cancel leaves `review_status` as it is** and writes no outbox message. The worker (milestone 4) must check the request is still `pending` before and during a review, and stop if not (step 13).
 
+### Deciding a request (`POST /requests/:id/decision`)
+
+The checks run in this order, so each failure gets the most useful answer:
+
+1. **Find the request inside the caller's decision scope** (`src/approvals/decision-scope.ts`): the requester's current manager is the caller (with `request:decide`), or the requester has no manager (with `request:decide_unmanaged`), and the requester isn't the caller. The caller's own request is also found, only so step 2 can answer it. Anything else: 404.
+2. **Not self:** `assertNotSelfApproval` (`src/approvals/self-approval.ts`) answers 403 `SELF_APPROVAL`. The attempt is audited as `decision.self_approval_blocked` (actor the user, target the request), written after the transaction rolls back so the event survives.
+3. **Still pending, same version:** approved or rejected gives 409 `ALREADY_DECIDED`, cancelled gives 409 `REQUEST_NOT_PENDING`, and a different `rowVersion` gives 409 `STALE_VERSION`.
+4. **Approving only: the hard checks** (`src/requests/hard-checks.ts`, step 8). Any failure gives 422. Rejecting is always allowed.
+5. **One conditional update**, `WHERE id AND row_version = ? AND status IN (…) AND <scope>`, which bumps `row_version`. 0 rows means someone else decided, cancelled or changed the requester's manager in between: 409, or 404 if the request has left the caller's scope.
+
+Steps 1 to 5 and everything they write run in one transaction. **Approve:** the request becomes `approved`, plus the decision row, then expired grants for that user and level are closed (`revoked_at = now`, reason `expired`, audited `grant.expired`; `src/grants/expire-grants.ts`, the same rule the expiry job uses), then the grant (`expires_at` = decision time + `duration_days`), and audit events `decision.approved` and `grant.created`. **Reject:** the request becomes `rejected`, plus the decision row and `decision.rejected`, and no grant. Decision audit metadata carries `route`: `"manager"`, or `"unmanaged"` for an admin deciding for someone with no manager.
+
 ## Step 5 — Data model
 
 Twenty tables in five groups. The key idea: business data (requests, decisions) is kept separate from AI data (reviews, runs), so the AI can never corrupt the business record.
 
-**Built so far:** slice 1 creates 14 tables: everything below except `login_attempts`, `policies`, `incidents`, `agent_runs`, `agent_steps` and `ai_reviews`, which arrive with the agent work. Primary keys are UUIDs. Requests and grants also carry an auto-incrementing `number`, shown to people as `REQ-481` and `GRANT-212`. Slice 2 adds `login_attempts` for login lockout.
+**Built so far:** slice 1 creates 14 tables: everything below except `login_attempts`, `policies`, `incidents`, `agent_runs`, `agent_steps` and `ai_reviews`, which arrive with the agent work. Primary keys are UUIDs. Requests and grants also carry an auto-incrementing `number`, shown to people as `REQ-481` and `GRANT-212`. Slice 2 adds `login_attempts` for login lockout. Slice 5 adds the self-approval trigger on `decisions`.
 
 ### People and permissions
 
@@ -191,7 +203,7 @@ Twenty tables in five groups. The key idea: business data (requests, decisions) 
 - **Approver queue:** index on `access_requests(status, created_at)`, joined to `users.manager_id`.
 - **Expiry job:** index on `access_grants(expires_at) WHERE revoked_at IS NULL`.
 - **One agent run at a time per request:** unique partial index on `agent_runs(request_id) WHERE status = 'running'`.
-- **Self-approval is blocked twice:** in code, and with a database trigger that checks `decisions.approver_id` differs from the requester.
+- **Self-approval is blocked twice:** in code (`assertNotSelfApproval`), and by the trigger `decisions_no_self_approval`, which refuses an `INSERT`, or an `UPDATE` of `approver_id` or `request_id`, on `decisions` when the approver is the request's `requester_id`. It raises `check_violation`. The API never reaches it unless the code check is missing, so through the API it would surface as a 500.
 
 ## Step 6 — API design
 
@@ -207,11 +219,11 @@ A REST API under `/api/v1`, where every endpoint declares the permission it need
 | `POST /requests`                  | `request:create`                                             | Body `{ accessLevelId, durationDays, justification }` (UUID; integer ≥ 1; trimmed, 20–1,000 characters; unknown fields rejected), else 400 `VALIDATION_FAILED`. 422 when the level doesn't exist or it or its system is inactive (`ACCESS_LEVEL_UNAVAILABLE`), a contractor asks for a level with `requestable_by_contractors = false` (`NOT_REQUESTABLE_BY_CONTRACTORS`), or the duration is over the level's `max_duration_days` (`DURATION_TOO_LONG`). `requires_security_signoff` does not block submitting; it blocks approval. Writes the request, an outbox row (`request.created`, payload `{ requestId, number }`) and an audit event (`request.created`) in one transaction. 201 `{ request }` with status `pending`, review `queued`. A second pending request for the same level: 409 `DUPLICATE_PENDING_REQUEST` with `details: { requestId, number }` of the existing one |
 | `GET /requests/mine`              | `request:read_own`                                           | Only the caller's requests, newest first. `?limit=` 1–50 (default 20), `?cursor=` from the previous page; anything else is 400. 200 `{ requests: [{ id, number, status, reviewStatus, durationDays, createdAt, system: { id, name }, level: { id, name, riskLevel }, decision: { outcome, comment } \| null }], nextCursor }`; `nextCursor` is null on the last page |
 | `POST /requests/:id/cancel`       | `request:read_own`                                           | One conditional update: `WHERE id AND requester_id = me AND status = 'pending'`, writing `request.cancelled` to the audit log in the same transaction. 200 `{ request }`. Not yours, missing or not a UUID: 404. Yours but no longer pending: 409 `REQUEST_NOT_PENDING` |
-| `GET /approvals`                  | `request:decide`                                             | Pending requests where requester's manager is the caller, with AI review attached                   |
+| `GET /approvals`                  | `request:decide` or `request:decide_unmanaged`               | Pending requests the caller may decide (step 7, layer 2), never the caller's own, oldest first. Not paginated in v1 (a team's queue is short). 200 `{ requests: [{ id, number, createdAt, requester { id, name, jobTitle, team, employmentType, startedAt }, system { id, name }, level { id, name, riskLevel, requiresSecuritySignoff }, durationDays, justification, reviewStatus, rowVersion, blockers: [{ code, message }] }] }`. `blockers` are the approval-stage hard checks (step 8), empty when the request can be approved. The AI review is attached in milestone 4 |
 | `GET /requests/:id`               | `request:read_own` or `request:decide` or `request:read_all` | 200 `{ request }`: the `/mine` fields plus `justification`, `rowVersion`, `requester { id, name, jobTitle }`, `level.requiresSecuritySignoff` and `decision { outcome, comment, approverName, createdAt }`. 404 if outside the caller's scope (step 7, layer 2), missing or not a UUID; never 403, which would confirm it exists |
-| `POST /requests/:id/decision`     | `request:decide`                                             | Body: outcome, comment, row_version. 409 if someone decided first. 403 if own request               |
-| `GET /grants/mine`                | `grant:read_own`                                             | Caller's active access                                                                              |
-| `POST /grants/:id/revoke`         | `grant:revoke`                                               | Admin only                                                                                          |
+| `POST /requests/:id/decision`     | `request:decide` or `request:decide_unmanaged`               | Body `{ outcome: "approved" \| "rejected", comment?, rowVersion }`: comment trimmed, at most 1,000 characters, required to reject; `rowVersion` an integer; unknown fields rejected; else 400 `VALIDATION_FAILED`. Checks in the order of step 4: 404 outside the caller's scope, missing or not a UUID; 403 `SELF_APPROVAL` for one's own request; 409 `ALREADY_DECIDED`, `REQUEST_NOT_PENDING` (cancelled) or `STALE_VERSION`; on approve, 422 when a hard check fails, with `code` the first blocker's (`ACCESS_LEVEL_UNAVAILABLE`, `REQUESTER_INACTIVE`, `NOT_REQUESTABLE_BY_CONTRACTORS`, `DURATION_TOO_LONG`, `SECURITY_SIGNOFF_REQUIRED`, `ALREADY_HAS_ACCESS`, in that order) and `details: { blockers: [{ code, message }] }` listing all of them. 200 `{ request, grant }`: `request` as in `GET /requests/:id`, `grant` `{ id, number, grantedAt, expiresAt }` or null when rejected |
+| `GET /grants/mine`                | `grant:read_own`                                             | The caller's grants in force (not revoked, `expires_at` in the future), soonest expiry first. 200 `{ grants: [{ id, number, system { id, name }, level { id, name, riskLevel }, grantedAt, expiresAt }] }` |
+| `POST /grants/:id/revoke`         | `grant:revoke`                                               | Admin only. Body `{ reason }`: trimmed, 1–500 characters, not `expired` (reserved for the expiry job), unknown fields rejected; else 400. One conditional update `WHERE id AND revoked_at IS NULL` sets `revoked_at` and `revoke_reason`, with audit event `grant.revoked` in the same transaction. 200 `{ grant }` with `revokedAt` and `revokeReason`. Already revoked (or expired by the job): 409 `GRANT_ALREADY_REVOKED`. Missing or not a UUID: 404. A grant past `expires_at` that the job hasn't closed yet can still be revoked |
 | `POST /requests/:id/review/retry` | `agent:manage`                                               | Re-run the agent, for example after an outage                                                       |
 | `GET /admin/agent-runs/:id`       | `agent:read`                                                 | Full trace: steps, tool inputs and outputs, tokens, cost                                            |
 | `GET /admin/audit-events`         | `audit:read`                                                 | Filter by actor, action, date; cursor pagination                                                    |
@@ -257,7 +269,7 @@ Authentication uses simple server-side sessions, so your time goes into the agen
 | --------- | ----------------------------------------------------------------------------------------------------------------- |
 | requester | `catalog:read`, `request:create`, `request:read_own`, `grant:read_own`                                            |
 | approver  | everything above + `request:decide`                                                                               |
-| admin     | requester permissions + `request:read_all`, `grant:revoke`, `policy:write`, `audit:read`, `agent:read`, `agent:manage`. **Not** `request:decide`: separation of duties, so the people who run the system don't also approve access |
+| admin     | requester permissions + `request:read_all`, `request:decide_unmanaged`, `grant:revoke`, `policy:write`, `audit:read`, `agent:read`, `agent:manage`. **Not** `request:decide`: separation of duties, so the people who run the system don't also approve access. `request:decide_unmanaged` is the one narrow exception, below |
 
 The permission keys are one typed list in the code (`src/access/permissions.ts`). The seed creates exactly those keys, and a misspelt key fails to compile.
 
@@ -286,7 +298,12 @@ Permissions say _what kind_ of action you may take; this layer says _which recor
 - A requester sees requests where `requester_id = me`, and needs `request:read_own` for it: RBAC and ownership both apply.
 - An approver (`request:decide`) sees the requests of their reports, `requester.manager_id = me`, in every status, using the requester's current manager.
 - An approver decides only where the requester's `manager_id = me` **and** `requester_id != me`.
+- An admin with `request:decide_unmanaged` decides only where the requester has **no** manager (`manager_id IS NULL`) **and** `requester_id != me`.
 - An admin (`request:read_all`) sees everything.
+
+The two decide rules are `decidableBy(userId, permissions)` in `src/approvals/decision-scope.ts`. It is used by `GET /approvals` and inside the decision's conditional update. `requestVisibleTo` (below) has no rule for `request:decide_unmanaged`, because the only role holding it also holds `request:read_all`. Give the permission to anyone else and they would decide requests they can't open.
+
+**The no-manager exception.** Some people have no manager: the top of each reporting line (in the seed, Nadia, Carlos and Fatima). Their requests would otherwise wait forever, so admins decide them, through `request:decide_unmanaged`. The exception is kept narrow: admins still don't hold `request:decide`, so they can never decide for someone who has a manager. Self-approval stays blocked for everyone. These decisions are audited with `metadata.route = "unmanaged"`, so they can be reviewed as a group. **Known gaps:** an admin with no manager can't have their own requests decided unless another admin exists. Delegation (out of scope, step 1) is the intended way to remove the exception: each person without a manager names a delegate, and admins go back to deciding nothing.
 
 For `GET /requests/:id` these three rules are one function, `requestVisibleTo(userId, permissions)` in `src/requests/request-scope.ts`, returning the Prisma `WHERE` that is ANDed with the id. A user matching none of the rules gets a `WHERE` that matches nothing, and so a 404.
 
@@ -303,6 +320,17 @@ The agent is a loop you write yourself: send the conversation to Claude, run any
 ### Principle: code for rules, the model for judgment
 
 Before the agent starts, plain TypeScript runs the **hard checks** that must never depend on a model: is the duration over the level's maximum? Is the requester a contractor asking for a high-risk level? Is the level inactive? The results are passed to the agent as facts. The model handles what code can't: does this justification make sense for this person, this system, this policy?
+
+**In code:** `hardChecks(facts, stage)` in `src/requests/hard-checks.ts` is the one function, pure, used by `POST /requests` (stage `submit`), by an approval and by the `GET /approvals` blockers (stage `approve`). The rules, in their fixed order:
+
+| Code | Rule | Stage |
+| --- | --- | --- |
+| `ACCESS_LEVEL_UNAVAILABLE` | The level or its system is inactive | submit and approve |
+| `REQUESTER_INACTIVE` | The requester's account is not active | approve |
+| `NOT_REQUESTABLE_BY_CONTRACTORS` | A contractor, on a level with `requestable_by_contractors = false` | submit and approve |
+| `DURATION_TOO_LONG` | `duration_days` over the level's `max_duration_days` | submit and approve |
+| `SECURITY_SIGNOFF_REQUIRED` | The level has `requires_security_signoff`. V1 has no second approver, so it blocks approval (step 13) | approve |
+| `ALREADY_HAS_ACCESS` | The requester holds a grant for the level that isn't revoked or expired | approve |
 
 ### Tools
 
@@ -569,11 +597,17 @@ Each case below has a decided behaviour for version 1. Each one is also a test y
 
 | Situation                                | Behaviour                                                                         |
 | ---------------------------------------- | --------------------------------------------------------------------------------- |
-| Requester has no manager                 | Request goes to the admin queue                                                   |
+| Requester has no manager                 | Request goes to the admin queue: admins decide it through `request:decide_unmanaged`, audited `route: "unmanaged"` (step 7). Delegation would remove this exception later |
+| Admin with no manager requests access    | Only another admin can decide it; with a single such admin it waits. Known gap until delegation |
+| Level needs Security sign-off            | Can be submitted, can't be approved (422 `SECURITY_SIGNOFF_REQUIRED`), can be rejected. V1 has no second approver, so these levels can't be granted. Known gap |
+| Requester's account disabled while pending | Hard check `REQUESTER_INACTIVE` blocks approval; rejecting still works        |
+| Previous grant expired but not yet closed  | Closed (reason `expired`, audited) in the approval's transaction, so the one-active-grant index doesn't block the new grant |
+| A grant for the level is still active    | Approval refused: 422 `ALREADY_HAS_ACCESS`                                         |
+| Self-approval attempted                  | 403 `SELF_APPROVAL`, audited as `decision.self_approval_blocked`; the trigger stops it in the database too |
 | Manager requests access for themselves   | Their own manager approves; self-approval blocked                                 |
 | Requester changes team while pending     | Approver is worked out at decision time, from the current `manager_id`            |
 | Same request submitted twice             | Unique partial index returns 409 with the existing request's id and number in `details`; the failed transaction writes nothing. Until `Idempotency-Key` exists (step 6), this is also what a double-click gets |
-| Two approvers or two tabs decide at once | Optimistic lock: the second gets 409 "already decided"                            |
+| Two approvers or two tabs decide at once | Optimistic lock: the conditional update lets one through; the second gets 409 `ALREADY_DECIDED` |
 | Agent finishes after the human decided   | Review saved for evals; request unchanged                                         |
 | Anthropic API down                       | Retries, then DLQ; review status `failed`; approver decides without it            |
 | Policy changed after the review          | Review shows which policy version it used; UI notes "policy updated since review" |
