@@ -24,7 +24,6 @@ export function decidableBy(
   userId: string,
   permissions: readonly string[],
 ): Prisma.AccessRequestWhereInput {
-  console.log('decidableBy ', { userId, permissions });
   const rules: Prisma.AccessRequestWhereInput[] = [];
   if (permissions.includes('request:decide')) {
     rules.push({ requester: { managerId: userId } });
@@ -35,9 +34,7 @@ export function decidableBy(
   if (rules.length === 0) {
     return { id: { in: [] } };
   }
-  console.log('rules decidableBy return ', {
-    AND: [{ requesterId: { not: userId } }, { OR: rules }],
-  });
+
   return { AND: [{ requesterId: { not: userId } }, { OR: rules }] };
 }
 
@@ -51,6 +48,5 @@ export function decisionLookup(
   userId: string,
   permissions: readonly string[],
 ): Prisma.AccessRequestWhereInput {
-
   return { OR: [decidableBy(userId, permissions), { requesterId: userId }] };
 }
