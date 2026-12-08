@@ -91,6 +91,10 @@ it('finds the known routes (so the scan itself works)', () => {
       'GET requests/mine',
       'GET requests/:id',
       'POST requests/:id/cancel',
+      'GET approvals',
+      'POST requests/:id/decision',
+      'GET grants/mine',
+      'POST grants/:id/revoke',
     ]),
   );
 });

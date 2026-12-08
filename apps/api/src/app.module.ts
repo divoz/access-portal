@@ -1,9 +1,11 @@
 import { DynamicModule, Module } from '@nestjs/common';
 import { AccessModule } from './access/access.module.js';
+import { ApprovalsModule } from './approvals/approvals.module.js';
 import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { CatalogModule } from './catalog/catalog.module.js';
 import { ENV, type Env } from './config/env.js';
+import { GrantsModule } from './grants/grants.module.js';
 import { HealthController } from './health.controller.js';
 import { OutboxModule } from './outbox/outbox.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
@@ -24,6 +26,8 @@ export class AppModule {
         AuthModule.register(env),
         CatalogModule,
         RequestsModule,
+        ApprovalsModule,
+        GrantsModule,
       ],
       controllers: [HealthController],
       providers: [{ provide: ENV, useValue: env }],

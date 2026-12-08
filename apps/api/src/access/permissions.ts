@@ -8,6 +8,8 @@ export const PERMISSIONS = [
   'request:read_own',
   'grant:read_own',
   'request:decide',
+  // Decide requests from people with no manager: admins only (step 7).
+  'request:decide_unmanaged',
   'request:read_all',
   'grant:revoke',
   'policy:write',

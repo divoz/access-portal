@@ -35,9 +35,12 @@ const REQUESTER: Permission[] = ['catalog:read', 'request:create', 'request:read
 const ROLE_PERMISSIONS: Record<string, Permission[]> = {
   requester: REQUESTER,
   approver: [...REQUESTER, 'request:decide'],
-  // Separation of duties: admins run the system but don't decide requests.
+  // Separation of duties: admins run the system but don't decide requests,
+  // with one narrow exception: requests from people who have no manager
+  // (request:decide_unmanaged). Never request:decide.
   admin: [
     ...REQUESTER,
+    'request:decide_unmanaged',
     'request:read_all',
     'grant:revoke',
     'policy:write',

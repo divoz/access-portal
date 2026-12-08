@@ -12,8 +12,8 @@ import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { PrismaClient, type EmploymentType } from '@prisma/client';
 import request from 'supertest';
-import { hashSessionToken } from '../src/auth/session.js';
 import { createTestApp } from './helpers/app.js';
+import { testSessions } from './helpers/session.js';
 
 const prisma = new PrismaClient();
 const run = randomUUID().slice(0, 8);
@@ -42,22 +42,8 @@ const levels = {
   inactive: '',
   onRetiredSystem: '',
 };
-// Only the sessions this file created: other test files run in parallel and
-// hold their own sessions for the same seeded users.
-const sessionIds: string[] = [];
-
-async function sessionFor(userId: string): Promise<string> {
-  const token = `test-${randomUUID()}-${randomUUID()}`;
-  const session = await prisma.session.create({
-    data: {
-      userId,
-      tokenHash: hashSessionToken(token),
-      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
-    },
-  });
-  sessionIds.push(session.id);
-  return token;
-}
+const sessions = testSessions(prisma);
+const { sessionFor } = sessions;
 
 const withSession = (req: request.Test, who?: string) =>
   who ? req.set('Cookie', `sid=${tokens[who]}`) : req;
@@ -192,9 +178,7 @@ afterAll(async () => {
     await prisma.$executeRaw`DELETE FROM outbox WHERE payload->>'requestId' = ANY(${ids}::text[])`;
   }
   await prisma.accessRequest.deleteMany({ where: { requester: { teamId } } });
-  await prisma.session.deleteMany({
-    where: { id: { in: sessionIds } },
-  });
+  await sessions.deleteAll();
   await prisma.accessLevel.deleteMany({
     where: { system: { ownerTeamId: teamId } },
   });
@@ -298,7 +282,9 @@ describe('POST /api/v1/requests (request:create)', () => {
       submit('racer', valid(levels.open2)),
       submit('racer', valid(levels.open2)),
     ]);
-    expect(results.map((r) => r.status).sort((a, b) => a - b)).toEqual([201, 409]);
+    expect(results.map((r) => r.status).sort((a, b) => a - b)).toEqual([
+      201, 409,
+    ]);
     const winner = results.find((r) => r.status === 201)!;
     const loser = results.find((r) => r.status === 409)!;
     expect(
