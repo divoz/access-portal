@@ -5,6 +5,7 @@ import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { CatalogModule } from './catalog/catalog.module.js';
 import { ENV, type Env } from './config/env.js';
+import { ExpiryModule } from './expiry/expiry.module.js';
 import { GrantsModule } from './grants/grants.module.js';
 import { HealthController } from './health.controller.js';
 import { OutboxModule } from './outbox/outbox.module.js';
@@ -28,6 +29,7 @@ export class AppModule {
         RequestsModule,
         ApprovalsModule,
         GrantsModule,
+        ExpiryModule,
       ],
       controllers: [HealthController],
       providers: [{ provide: ENV, useValue: env }],

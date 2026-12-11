@@ -233,7 +233,17 @@ export class ApprovalsService {
   ) {
     const now = new Date();
 
+    // 0. Lock the request row for the rest of the transaction, so two
+    //    decisions on it run one after the other. The second waits here until
+    //    the first commits; under READ COMMITTED every later statement then
+    //    sees the first's result, so step 3 answers 409, never step 4's 422
+    //    (ALREADY_HAS_ACCESS from the winner's new grant). Locks by id only:
+    //    the scope check is step 1. A missing id locks nothing and gets a 404
+    //    there. The conditional update in step 5 stays as the backstop.
+    await tx.$queryRaw`SELECT 1 FROM "access_requests" WHERE "id" = ${id}::uuid FOR UPDATE`;
+
     // 1. Find it inside the caller's scope (or their own request). Else 404.
+    //    Read inside the lock, so status and rowVersion are current.
     const row = await tx.accessRequest.findFirst({
       where: { AND: [{ id }, decisionLookup(userId, permissions)] },
       select: CHECKED_SELECT,

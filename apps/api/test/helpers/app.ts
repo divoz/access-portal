@@ -28,6 +28,8 @@ export async function createTestApp(
     ...process.env,
     DEMO_MODE: undefined,
     TRUST_PROXY: '1',
+    // Tests call ExpiryJob.runOnce themselves, scoped to their own grants.
+    EXPIRY_JOB_ENABLED: 'false',
     ...overrides,
   });
   let builder = Test.createTestingModule({

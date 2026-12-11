@@ -1,5 +1,7 @@
 // Seed data matching docs/screens/. Idempotent: every row has a fixed id (or a
 // natural key) and is upserted, so running it twice leaves the same data.
+// Audit events are the exception: append-only, so they are inserted once and
+// never updated (see audit() below).
 // Dates are relative to "now", so the demo always looks current
 // (Priya's AWS staging access is always about to expire, and so on).
 import { createHash } from 'node:crypto';
@@ -297,9 +299,15 @@ async function levelId(path: string): Promise<string> {
   return level.id;
 }
 
-async function audit(key: string, e: Omit<Prisma.AuditEventUncheckedCreateInput, 'id'>) {
-  const id = sid(`audit:${key}`);
-  await prisma.auditEvent.upsert({ where: { id }, update: e, create: { id, ...e } });
+/**
+ * Inserts the event if its fixed id isn't there yet; never updates it.
+ * audit_events is append-only (a trigger refuses UPDATE), so this is
+ * INSERT … ON CONFLICT DO NOTHING rather than an upsert. On a re-seed the
+ * first run's event is kept as it was, even though the rows it describes
+ * get fresh relative dates.
+ */
+async function audit(key: string, e: Omit<Prisma.AuditEventCreateManyInput, 'id'>) {
+  await prisma.auditEvent.createMany({ data: [{ id: sid(`audit:${key}`), ...e }], skipDuplicates: true });
 }
 
 async function seedRequests() {

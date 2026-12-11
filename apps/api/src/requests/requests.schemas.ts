@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { cursorCodec } from '../common/cursor.js';
 
 export const submitRequestSchema = z
   .object({
@@ -20,43 +21,22 @@ export interface ListCursor {
   number: number;
 }
 
-export function encodeCursor({ createdAt, number }: ListCursor): string {
-  return Buffer.from(
-    JSON.stringify({ c: createdAt.toISOString(), n: number }),
-  ).toString('base64url');
-}
+const listCursor = cursorCodec(
+  z
+    .object({ c: z.iso.datetime(), n: z.int().min(1) })
+    .strict()
+    .transform(({ c, n }): ListCursor => ({
+      createdAt: new Date(c),
+      number: n,
+    })),
+);
 
-const cursorJson = z
-  .object({ c: z.iso.datetime(), n: z.int().min(1) })
-  .strict();
-
-function decodeCursor(raw: string): ListCursor | null {
-  try {
-    const parsed = cursorJson.safeParse(
-      JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')),
-    );
-    return parsed.success
-      ? { createdAt: new Date(parsed.data.c), number: parsed.data.n }
-      : null;
-  } catch {
-    return null;
-  }
-}
+export const encodeCursor = ({ createdAt, number }: ListCursor): string =>
+  listCursor.encode({ c: createdAt.toISOString(), n: number });
 
 export const listMineQuerySchema = z
   .object({
-    cursor: z
-      .string()
-      .max(200)
-      .transform((raw, ctx) => {
-        const cursor = decodeCursor(raw);
-        if (!cursor) {
-          ctx.addIssue({ code: 'custom', message: 'Invalid cursor.' });
-          return z.NEVER;
-        }
-        return cursor;
-      })
-      .optional(),
+    cursor: listCursor.field,
     limit: z.coerce.number().int().min(1).max(50).default(20),
   })
   .strict();
