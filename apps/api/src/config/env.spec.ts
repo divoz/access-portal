@@ -28,6 +28,17 @@ describe('loadEnv', () => {
     }
   });
 
+  it('keeps the expiry job on unless EXPIRY_JOB_ENABLED is exactly "false"', () => {
+    expect(loadEnv({ EXPIRY_JOB_ENABLED: 'false' }).EXPIRY_JOB_ENABLED).toBe(
+      false,
+    );
+    for (const value of [undefined, '', 'true', 'FALSE', '0', 'no']) {
+      expect(loadEnv({ EXPIRY_JOB_ENABLED: value }).EXPIRY_JOB_ENABLED).toBe(
+        true,
+      );
+    }
+  });
+
   it('reads TRUST_PROXY as a hop count, default 0', () => {
     expect(loadEnv({}).TRUST_PROXY).toBe(0);
     expect(loadEnv({ TRUST_PROXY: '1' }).TRUST_PROXY).toBe(1);

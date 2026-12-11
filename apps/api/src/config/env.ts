@@ -15,6 +15,13 @@ const envSchema = z.object({
   // count). 0 = trust none and use the socket address. Never `true`: that would
   // trust whatever X-Forwarded-For the client sends and let it dodge IP limits.
   TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
+  // The expiry and clean-up job (src/expiry). On unless exactly "false": it
+  // ends access when grants expire, so a typo must not switch it off. Tests
+  // turn it off and call ExpiryJob.runOnce themselves.
+  EXPIRY_JOB_ENABLED: z
+    .string()
+    .optional()
+    .transform((v) => v !== 'false'),
 });
 
 export type Env = z.infer<typeof envSchema>;
