@@ -9,7 +9,9 @@ Employees request access to company systems. An AI agent investigates each
 request against company policy and recommends a decision; a manager makes
 the final call. Built with RBAC, audit logging and prompt-injection defences.
 
-**Status:** Milestone 2 of 8 (core backend): slices 1–6 of 6 done
+**Status:** Milestone 3 of 8 (frontend): slice 7 in progress
+
+Milestone 2, core backend (done):
 
 - [x] Schema
 - [x] Login and sessions
@@ -18,8 +20,15 @@ the final call. Built with RBAC, audit logging and prompt-injection defences.
 - [x] Approvals and grants
 - [x] Audit log and expiry
 
-**Stack:** NestJS, PostgreSQL, Prisma, Zod, Vitest. Coming: React, Anthropic API,
-AWS + Terraform
+Milestone 3, frontend:
+
+- [ ] Sign in, layout and sign out (slice 7: waiting for the maintainer's `api.ts` and `RequireAuth.tsx`)
+- [ ] Your requests and new request
+- [ ] Approval queue and request detail
+- [ ] Audit log screen, NestJS serving the app
+
+**Stack:** NestJS, PostgreSQL, Prisma, Zod, Vitest, React, Vite, TanStack Query,
+Tailwind. Coming: Anthropic API, AWS + Terraform
 
 ## How it works
 
@@ -48,6 +57,17 @@ npm run dev:api
 The API runs at http://localhost:4000/api/v1.
 Check http://localhost:4000/healthz.
 
+In a second terminal, start the web app:
+
+```bash
+npm run dev:web
+```
+
+Open http://localhost:5173. Vite forwards `/api` to the API (set `API_PORT`
+if the API isn't on 4000), so the browser only ever talks to one origin. Use
+Chrome, Edge or Firefox: the session cookie is `Secure`, and Safari won't
+store a `Secure` cookie on http://localhost.
+
 Every seeded user (for example `priya@acme.test`, `tom@acme.test`,
 `sam@acme.test`) signs in with the `SEED_PASSWORD` you chose:
 
@@ -74,7 +94,7 @@ again in `apps/api`: permissions are created by the seed, so a new permission
 ## Tests
 
 ```bash
-npm test                                   # unit tests
+npm test                                   # unit tests (API and web)
 npm run test:e2e --workspace apps/api      # integration tests, need Postgres running and seeded
 ```
 

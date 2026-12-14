@@ -328,6 +328,20 @@ For `GET /requests/:id` these three rules are one function, `requestVisibleTo(us
 
 Putting the scope inside the query (`WHERE requester_id = $me`) instead of loading the record and checking afterwards means a missing check returns nothing rather than leaking data.
 
+### The web client and the session
+
+The React app (`apps/web`) is one more client of the API, with no access rules of its own.
+
+- **One origin.** Requests use relative URLs (`/api/v1/...`). In development Vite proxies `/api` to the API (`PORT`, default 4000); in production NestJS serves the built app (slice 10). So the `sid` cookie is always first-party and there is no CORS configuration. Browsers accept a `Secure` cookie on http://localhost (Chrome, Edge, Firefox), but Safari doesn't, so local development needs one of the others.
+- **The browser stores nothing about the session.** "Who am I" is always `GET /auth/me`, cached by TanStack Query under the key `['me']`: 200 means signed in, 401 means signed out. Nothing goes in localStorage or sessionStorage.
+- **One owner for the redirect to /login.** `RequireAuth` wraps every page except /login and is the only code that sends a signed-out user to `/login?next=<path>`. When any other call answers 401 `UNAUTHENTICATED`, a global TanStack Query handler resets `['me']` and never navigates; the refetched `['me']` fails with 401 and `RequireAuth` redirects once. A 401 `INVALID_CREDENTIALS` from the login form is not a lost session.
+- **After login**, the app returns to `?next` only if `safeNext` (`apps/web/src/auth/safeNext.ts`) accepts it as a path inside the app; anything else (`//evil.com`, `/\evil.com`, control characters, absolute URLs, /login itself) goes to /requests. Cached data from before the sign-in is dropped.
+- **Logout** calls `POST /auth/logout`, then clears the whole query cache, so the next person on the same browser never sees the previous user's data, then goes to /login. It clears and redirects even if the call fails.
+- **Status codes in the UI:** 401 sends the user to /login; 403 shows "You don't have access to this"; 404 "Not found"; 409 and 422 show the server's message next to the form; 5xx and network failures show "Something went wrong". 4xx answers are never retried; 5xx and network failures are retried twice.
+- **Nav links follow `permissions` from `/auth/me`:** Your requests (`request:read_own`), New request (`request:create`), Approvals (`request:decide` or `request:decide_unmanaged`), Audit log (`audit:read`). Hiding a link protects nothing; the API checks every request.
+- **Demo buttons** are always shown on the login page; if `POST /auth/demo-login` answers 404 (demo mode off), the page says "Demo mode is off".
+- **Response types** are written by hand in `apps/web/src/types.ts`. Known risk: they can drift from the API. A shared types package or OpenAPI generation can replace them later.
+
 ### The agent is an actor too
 
 The agent gets its own identity with no human permissions. Its tools are scoped to the single request it's reviewing (step 8). It is recorded as `actor_type = 'agent'` in the audit log.
@@ -647,6 +661,7 @@ Eight milestones, about 12 to 14 weeks at 10 to 15 hours a week. Don't start a m
    - Done when: integration tests prove an undecorated route is blocked, self-approval fails, and cross-scope reads return 404.
 3. **Frontend (weeks 5–6).** React + Vite screens from the user journey (React Router, TanStack Query), served by NestJS in production: login, my requests, new request, approval queue, request detail, admin audit log.
    - Done when: the full journey works in the browser, with the AI panel showing "pending".
+   - Built so far: slice 7, the React app in `apps/web` with sign-in (password and demo), the layout with nav by permission, and sign-out (step 7, "The web client and the session"). Pages are placeholders until slices 8 to 10.
 4. **Agent v1 (weeks 7–8).** Hard checks, tools, your own loop, prompt v1, structured output, worker reading from a local queue (a Postgres-backed job table is fine locally).
    - Done when: submitting a request produces a stored recommendation with cited policies, shown to the approver.
 5. **Agent reliability (week 9).** Guardrails, retries, fallbacks, idempotency, `agent_runs` and `agent_steps`, run viewer page.

@@ -1,0 +1,28 @@
+import { Navigate, type RouteObject } from 'react-router';
+import { RequireAuth } from './auth/RequireAuth';
+import { Layout } from './components/Layout';
+import { LoginPage } from './pages/LoginPage';
+import { NotFound } from './pages/NotFound';
+import { Placeholder } from './pages/Placeholder';
+import { RouteError } from './pages/RouteError';
+
+export const routes: RouteObject[] = [
+  { path: '/login', element: <LoginPage />, errorElement: <RouteError /> },
+  {
+    // Everything except /login needs a session.
+    element: (
+      <RequireAuth>
+        <Layout />
+      </RequireAuth>
+    ),
+    errorElement: <RouteError />,
+    children: [
+      { index: true, element: <Navigate to="/requests" replace /> },
+      { path: 'requests', element: <Placeholder title="Your requests" slice={8} /> },
+      { path: 'requests/new', element: <Placeholder title="New request" slice={8} /> },
+      { path: 'approvals', element: <Placeholder title="Approvals" slice={9} /> },
+      { path: 'admin/audit', element: <Placeholder title="Audit log" slice={10} /> },
+      { path: '*', element: <NotFound /> },
+    ],
+  },
+];
