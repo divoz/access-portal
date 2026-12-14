@@ -133,7 +133,7 @@ Every other transition is refused. The rules live in one place, the request's do
 
 ### Deciding a request (`POST /requests/:id/decision`)
 
-The checks run in this order, so each failure gets the most useful answer:
+The checks run in this order, so each failure gets the most useful answer. First the transaction locks the request row (`SELECT … FOR UPDATE`, by id), so two decisions on the same request run one after the other. The second waits until the first commits, then reads the result in step 1, and step 3 answers it with 409. Without the lock, both could pass step 3 before either committed, and the loser would get 422 `ALREADY_HAS_ACCESS` from the winner's new grant in step 4. The lock is taken before the scope check, so a caller outside the scope holds it only for the moment before their 404.
 
 1. **Find the request inside the caller's decision scope** (`src/approvals/decision-scope.ts`): the requester's current manager is the caller (with `request:decide`), or the requester has no manager (with `request:decide_unmanaged`), and the requester isn't the caller. The caller's own request is also found, only so step 2 can answer it. Anything else: 404.
 2. **Not self:** `assertNotSelfApproval` (`src/approvals/self-approval.ts`) answers 403 `SELF_APPROVAL`. The attempt is audited as `decision.self_approval_blocked` (actor the user, target the request), written after the transaction rolls back so the event survives.
@@ -143,11 +143,28 @@ The checks run in this order, so each failure gets the most useful answer:
 
 Steps 1 to 5 and everything they write run in one transaction. **Approve:** the request becomes `approved`, plus the decision row, then expired grants for that user and level are closed (`revoked_at = now`, reason `expired`, audited `grant.expired`; `src/grants/expire-grants.ts`, the same rule the expiry job uses), then the grant (`expires_at` = decision time + `duration_days`), and audit events `decision.approved` and `grant.created`. **Reject:** the request becomes `rejected`, plus the decision row and `decision.rejected`, and no grant. Decision audit metadata carries `route`: `"manager"`, or `"unmanaged"` for an admin deciding for someone with no manager.
 
+### Expiry and clean-up job
+
+`ExpiryJob` (`src/expiry/expiry.job.ts`, `@nestjs/schedule`) runs every 5 minutes inside the API. `EXPIRY_JOB_ENABLED=false` turns it off; anything else, unset included, leaves it on, because it is what ends access. Tests turn it off and call `runOnce()` themselves. Each run does two things:
+
+1. **Closes expired grants.** It finds up to 500 grants with `expires_at <= now` and `revoked_at IS NULL` (using the partial index in step 5), and closes each one in its own transaction with `closeExpiredGrants`, the same rule the approval uses (`revoked_at = now`, reason `expired`, audited `grant.expired`, actor `system`). The rest wait for the next run.
+2. **Cleans up working data** (retention below). Counts are logged; clean-up writes no audit event.
+
+| Data | Kept for | Deleted when |
+| --- | --- | --- |
+| `login_attempts` | 7 days | `attempted_at` is more than 7 days ago. Lockout only looks back 15 minutes |
+| `sessions` | 30 days after they end | `expires_at` or `revoked_at` is more than 30 days ago. Live sessions are never touched |
+| `audit_events` | forever | never: the table is append-only (step 5) |
+
+**Safe to run in several copies at once** (two API instances, or a run that overlaps another). Each grant is closed by a conditional update, `WHERE id = ? AND revoked_at IS NULL`, and the `grant.expired` event is written only when that update changed 1 row. A second copy waits for the first's row lock, finds the grant already revoked, changes 0 rows and writes nothing, so two runs have the same effect as one. One transaction per grant (rather than one for the whole batch) means two copies can't deadlock by locking grants in different orders, and one failing grant doesn't hold back the others. Within one instance, a run is skipped if the previous one is still going.
+
+**Known gaps:** deleted sessions leave `session.revoked` audit events pointing at ids that no longer exist (there's no foreign key, so nothing breaks). Re-seeding moves the seeded grants' dates forward and can reopen a seeded grant the job already expired; the job's `grant.expired` event stays, since audit events are never updated.
+
 ## Step 5 — Data model
 
 Twenty tables in five groups. The key idea: business data (requests, decisions) is kept separate from AI data (reviews, runs), so the AI can never corrupt the business record.
 
-**Built so far:** slice 1 creates 14 tables: everything below except `login_attempts`, `policies`, `incidents`, `agent_runs`, `agent_steps` and `ai_reviews`, which arrive with the agent work. Primary keys are UUIDs. Requests and grants also carry an auto-incrementing `number`, shown to people as `REQ-481` and `GRANT-212`. Slice 2 adds `login_attempts` for login lockout. Slice 5 adds the self-approval trigger on `decisions`.
+**Built so far:** slice 1 creates 14 tables: everything below except `login_attempts`, `policies`, `incidents`, `agent_runs`, `agent_steps` and `ai_reviews`, which arrive with the agent work. Primary keys are UUIDs. Requests and grants also carry an auto-incrementing `number`, shown to people as `REQ-481` and `GRANT-212`. Slice 2 adds `login_attempts` for login lockout. Slice 5 adds the self-approval trigger on `decisions`. Slice 6 adds the append-only triggers on `audit_events`.
 
 ### People and permissions
 
@@ -159,8 +176,8 @@ Twenty tables in five groups. The key idea: business data (requests, decisions) 
 | `permissions`      | id, key (`request:create`, `request:decide`, `audit:read`…)                                                             | Naming: `resource:action`                                              |
 | `role_permissions` | role_id, permission_id                                                                                                  |                                                                        |
 | `user_roles`       | user_id, role_id                                                                                                        |                                                                        |
-| `sessions`         | id, user_id, token_hash (unique), created_at, expires_at, revoked_at                                                    | Only the SHA-256 hash of the token is stored. Logout sets `revoked_at`; rows are kept |
-| `login_attempts`   | id, email, ip, succeeded, attempted_at                                                                                  | One row per password login. `email` is what was typed (trimmed, lowercased), whether or not an account exists, so no foreign key. Indexed on (email, attempted_at) and (ip, attempted_at). Never holds a password |
+| `sessions`         | id, user_id, token_hash (unique), created_at, expires_at, revoked_at                                                    | Only the SHA-256 hash of the token is stored. Logout sets `revoked_at`; rows are kept until 30 days after they expire or are revoked, then the expiry job deletes them (step 4) |
+| `login_attempts`   | id, email, ip, succeeded, attempted_at                                                                                  | One row per password login. `email` is what was typed (trimmed, lowercased), whether or not an account exists, so no foreign key. Indexed on (email, attempted_at) and (ip, attempted_at). Never holds a password. Deleted after 7 days by the expiry job (step 4) |
 
 ### Catalog and policy
 
@@ -191,7 +208,7 @@ Twenty tables in five groups. The key idea: business data (requests, decisions) 
 
 | Table          | Key columns                                                                                             | Notes                                                                                |
 | -------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `audit_events` | id, occurred_at, actor_type (user, agent, system, anonymous), actor_id (nullable, no foreign key), action, target_type, target_id (text), metadata (jsonb), correlation_id | Append-only: the app's database user has no UPDATE or DELETE on it. Actions are named `resource.past_tense_verb` (`request.created`, `decision.approved`, `grant.revoked`, `login.failed`, `permission.denied`). Indexed on occurred_at, actor_id and (target_type, target_id) |
+| `audit_events` | id, occurred_at, actor_type (user, agent, system, anonymous), actor_id (nullable, no foreign key), action, target_type, target_id (text), metadata (jsonb), correlation_id | Append-only: triggers refuse UPDATE, DELETE and TRUNCATE (below), and nothing ever deletes old events. Milestone 7 adds a database user for the app with no UPDATE, DELETE or TRUNCATE rights on it. Actions are named `resource.past_tense_verb` (`request.created`, `decision.approved`, `grant.revoked`, `login.failed`, `permission.denied`). Indexed on occurred_at, actor_id and (target_type, target_id) |
 | `outbox`       | id, type, payload, created_at, published_at                                                             | Written in the same transaction as the request; a publisher sends it to SQS (step 3) |
 
 ### Constraints and indexes worth explaining
@@ -204,6 +221,7 @@ Twenty tables in five groups. The key idea: business data (requests, decisions) 
 - **Expiry job:** index on `access_grants(expires_at) WHERE revoked_at IS NULL`.
 - **One agent run at a time per request:** unique partial index on `agent_runs(request_id) WHERE status = 'running'`.
 - **Self-approval is blocked twice:** in code (`assertNotSelfApproval`), and by the trigger `decisions_no_self_approval`, which refuses an `INSERT`, or an `UPDATE` of `approver_id` or `request_id`, on `decisions` when the approver is the request's `requester_id`. It raises `check_violation`. The API never reaches it unless the code check is missing, so through the API it would surface as a 500.
+- **The audit log is append-only:** the triggers `audit_events_no_update_delete` (row level, `BEFORE UPDATE OR DELETE`) and `audit_events_no_truncate` (statement level, since TRUNCATE triggers can't be row level) raise `insufficient_privilege` with "audit_events is append-only". The app only ever inserts. The seed inserts with `ON CONFLICT DO NOTHING`, which doesn't fire the UPDATE trigger, so re-seeding keeps the first run's events as they were. This is a safety net against bugs and hand-written SQL, not a security boundary: the app's database user owns the table and could drop the triggers. The boundary is the limited database user in milestone 7. `prisma migrate reset` still works, because dropping the schema fires neither trigger.
 
 ## Step 6 — API design
 
@@ -226,7 +244,7 @@ A REST API under `/api/v1`, where every endpoint declares the permission it need
 | `POST /grants/:id/revoke`         | `grant:revoke`                                               | Admin only. Body `{ reason }`: trimmed, 1–500 characters, not `expired` (reserved for the expiry job), unknown fields rejected; else 400. One conditional update `WHERE id AND revoked_at IS NULL` sets `revoked_at` and `revoke_reason`, with audit event `grant.revoked` in the same transaction. 200 `{ grant }` with `revokedAt` and `revokeReason`. Already revoked (or expired by the job): 409 `GRANT_ALREADY_REVOKED`. Missing or not a UUID: 404. A grant past `expires_at` that the job hasn't closed yet can still be revoked |
 | `POST /requests/:id/review/retry` | `agent:manage`                                               | Re-run the agent, for example after an outage                                                       |
 | `GET /admin/agent-runs/:id`       | `agent:read`                                                 | Full trace: steps, tool inputs and outputs, tokens, cost                                            |
-| `GET /admin/audit-events`         | `audit:read`                                                 | Filter by actor, action, date; cursor pagination                                                    |
+| `GET /admin/audit-events`         | `audit:read`                                                 | The whole audit log, newest first (`occurred_at`, then `id`). Query, all optional and combinable, unknown fields rejected, else 400 `VALIDATION_FAILED`: `actorId` (UUID); `action`, either exact (`decision.approved`) or a prefix ending in a dot (`decision.`), lowercase letters, `_` and dots only, at most 100 characters, with `_` matched literally, never as a wildcard; `targetType` (lowercase letters and `_`) and `targetId` (text, since `login.failed` targets an email), where `targetId` needs `targetType`; `from` (inclusive) and `to` (exclusive), each an ISO datetime with an offset or a plain date read as UTC midnight, with `from` not after `to`; `limit` 1–100 (default 50); `cursor`. The filters are one pure function, `auditFilterToWhere` (`src/audit/audit-filter.ts`). 200 `{ events: [{ id, occurredAt, actorType, actor: { id, name } \| null, action, targetType, targetId, metadata }], nextCursor }`. `actor` is null when there is no `actor_id` (system, anonymous); when the user row is gone, `name` is null. The names come from one extra query per page. Reading the log is not itself audited |
 | `PUT /admin/policies/:code`       | `policy:write`                                               | Creates a new version, never edits the old one                                                      |
 | `GET /healthz`                    | public                                                       | Liveness for the load balancer                                                                      |
 
@@ -236,7 +254,7 @@ A REST API under `/api/v1`, where every endpoint declares the permission it need
 - **Errors:** one shape everywhere, for example `{ "error": { "code": "ALREADY_DECIDED", "message": "…" } }`. Never a stack trace. When the client needs data to act on, the error carries an optional `details` object, for example `{ "error": { "code": "DUPLICATE_PENDING_REQUEST", "message": "…", "details": { "requestId": "…", "number": 481 } } }`. Neither the message nor the details ever echo request input.
 - **Status codes:** 400 `VALIDATION_FAILED` when the body or query has the wrong shape (checked by Zod, no database needed). 422 when the shape is fine but a business rule fails, which needs the database. 409 when the request conflicts with the current state of a record (a duplicate, a request no longer pending, someone decided first).
 - **401 vs 403 vs 404:** 401 `UNAUTHENTICATED` means no valid session. 403 `FORBIDDEN` means signed in but the route's label doesn't allow you, with the same body every time. A route-level 403 reveals nothing about records. For a record outside your scope, routes return 404 instead (for example `GET /requests/:id`), so its existence isn't confirmed.
-- **Pagination:** cursor-based (`?cursor=…&limit=50`), so it stays correct while new rows arrive. The cursor is opaque (base64url of the last row's sort keys, `created_at` and `number`), turned into an explicit `WHERE` alongside the caller's scope. It never holds another row's id, so it can't be used to probe records outside the scope. A garbled cursor is a 400.
+- **Pagination:** cursor-based (`?cursor=…&limit=50`), so it stays correct while new rows arrive. The cursor is opaque (base64url of the last row's sort keys, `created_at` and `number`), turned into an explicit `WHERE` alongside the caller's scope. It never holds another row's id, so it can't be used to probe records outside the scope. A garbled cursor is a 400. One codec (`src/common/cursor.ts`) serves every list. **The audit log's cursor** is `occurred_at` and `id`: audit events have no `number`, and every event written in one transaction shares the same `occurred_at` (Postgres `now()` is the transaction's start time), so the id breaks ties. That id is the last row of the page the caller has just received, so it reveals nothing new.
 - **Concurrency:** decisions send `row_version`; the update only succeeds if it still matches (optimistic locking).
 - **Correlation id:** every request gets an id that travels into logs, the outbox message, the agent run and audit events, so one request can be traced across the whole system. **Not built yet:** `audit_events.correlation_id` is null and outbox payloads carry none.
 - **Idempotency (deferred, known gap):** `POST /requests` is meant to accept an `Idempotency-Key` header, so a retried submit returns the first response. Not built yet: a double-click currently creates one request and gets a 409 `DUPLICATE_PENDING_REQUEST` for the second, with the first request's id in `details`. The partial unique index means a duplicate can never be stored either way.
@@ -258,7 +276,8 @@ Authentication uses simple server-side sessions, so your time goes into the agen
   - 50 failures from one IP in 15 minutes, across all emails.
   - Blocked attempts are not counted (they are audited as `login.failed` with reason `rate_limited`), so hammering a locked account doesn't extend the lockout.
   - The client IP comes from `TRUST_PROXY`, a hop count (0 locally, 1 behind the load balancer). Never `true`, which would trust any `X-Forwarded-For` a client sends.
-  - **Known gaps:** one email attacked from many IPs is only limited per IP. A limit per email across all IPs would let anyone lock a victim out on purpose. Counting and inserting isn't atomic, so parallel requests can slip a few attempts past the limit. `login_attempts` has no clean-up job yet.
+  - **Known gaps:** one email attacked from many IPs is only limited per IP. A limit per email across all IPs would let anyone lock a victim out on purpose. Counting and inserting isn't atomic, so parallel requests can slip a few attempts past the limit.
+  - The expiry job deletes login attempts after 7 days (step 4).
 - **Audit events:** `login.succeeded` (actor and target the user, with method `password` or `demo`), `login.failed` (actor anonymous, target the email typed), `session.revoked` (actor the user, target the session).
 - **Demo mode:** with `DEMO_MODE=true`, `POST /auth/demo-login` signs in as Priya, Tom or Sam without a password, for the public demo (docs/screens/login-with-demo-accounts.png). The app refuses to start with `DEMO_MODE=true` and `NODE_ENV=production` unless `ALLOW_DEMO_IN_PRODUCTION=true`.
 - **Seed passwords:** every seeded user gets the password from `SEED_PASSWORD` in `.env`, hashed with Argon2id.
@@ -607,12 +626,13 @@ Each case below has a decided behaviour for version 1. Each one is also a test y
 | Manager requests access for themselves   | Their own manager approves; self-approval blocked                                 |
 | Requester changes team while pending     | Approver is worked out at decision time, from the current `manager_id`            |
 | Same request submitted twice             | Unique partial index returns 409 with the existing request's id and number in `details`; the failed transaction writes nothing. Until `Idempotency-Key` exists (step 6), this is also what a double-click gets |
-| Two approvers or two tabs decide at once | Optimistic lock: the conditional update lets one through; the second gets 409 `ALREADY_DECIDED` |
+| Two approvers or two tabs decide at once | The request row is locked at the start of the decision, so the second waits for the first and gets 409 `ALREADY_DECIDED` (or `STALE_VERSION`), never a 422. The conditional update (optimistic lock on `row_version`) stays as the backstop |
 | Agent finishes after the human decided   | Review saved for evals; request unchanged                                         |
 | Anthropic API down                       | Retries, then DLQ; review status `failed`; approver decides without it            |
 | Policy changed after the review          | Review shows which policy version it used; UI notes "policy updated since review" |
 | Access level deactivated while pending   | Hard check fails; approval blocked with a clear message                           |
-| Expiry job runs twice or late            | Idempotent: only revokes grants where `expires_at < now` and not yet revoked      |
+| Expiry job runs twice or late            | Idempotent: only revokes grants where `expires_at <= now` and not yet revoked, each with a conditional update; the `grant.expired` event is written only when that update changed a row. Two copies at once (two API instances) close each grant once (step 4). Late means a grant stays open for up to about 5 minutes past `expires_at`; `GET /grants/mine` already hides it, and an approval for the same level closes it first |
+| Someone tries to change or delete audit history | Refused by the database: the append-only triggers on `audit_events` (step 5) |
 | Justification in another language        | Accepted; add 2 non-English cases to the eval set                                 |
 | Very long or empty justification         | Rejected by validation: 20 to 1,000 characters                                    |
 | Requester cancels while the agent runs   | Request cancelled (`review_status` unchanged, no outbox message); worker sees the status and stops early |
