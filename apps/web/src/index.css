@@ -1,0 +1,21 @@
+@import 'tailwindcss';
+
+/* Colours taken from docs/screens. */
+@theme {
+  --color-page: #f6f6f2;
+  --color-ink: #1c1c1a;
+  --color-muted: #5f5f5a;
+  --color-line: #e2e2dc;
+  --color-brand: #2356c6;
+  --color-brand-dark: #1d48a8;
+  --color-brand-soft: #e6ecfb;
+  --color-brand-ink: #1f3f99;
+  --color-demo: #fff7e6;
+  --color-demo-line: #d9b45a;
+  --color-demo-ink: #5a3e00;
+  --color-danger: #b42318;
+}
+
+body {
+  @apply bg-page text-ink antialiased;
+}

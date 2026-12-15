@@ -9,6 +9,7 @@
   ],
   "scripts": {
     "dev:api": "npm run start:dev --workspace apps/api",
+    "dev:web": "npm run dev --workspace apps/web",
     "lint": "npm run lint --workspaces --if-present",
     "test": "npm test --workspaces --if-present"
   }
