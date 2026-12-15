@@ -1,13 +1,4 @@
-// STUB. The maintainer writes this file by hand (CLAUDE.md, slice 7 decision 8).
-// Contract (system design, step 6; tests in api.test.ts):
-// - one fetch wrapper; `path` is relative to /api/v1 and the URL stays relative
-//   (one origin, no CORS)
-// - sends and parses JSON; a 204 has no body and resolves to undefined
-// - a non-2xx response throws ApiError { status, code, message } read from
-//   { error: { code, message } }
-// - a non-JSON error body throws ApiError(status, 'UNKNOWN', …); a network
-//   failure throws ApiError(0, 'NETWORK_ERROR', …)
-
+// Non-2xx → ApiError { status, code, message }; network failure → ApiError(0, 'NETWORK_ERROR').
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -16,18 +7,71 @@ export class ApiError extends Error {
     super(message);
     this.status = status;
     this.code = code;
-    throw new Error('TODO: maintainer writes this');
   }
 }
 
 export interface ApiOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   /** Sent as JSON. */
   body?: unknown;
   signal?: AbortSignal;
 }
 
-/** Calls /api/v1{path}. Resolves to the parsed JSON body, or undefined for 204. */
-export async function api<T>(_path: string, _options?: ApiOptions): Promise<T> {
-  throw new Error('TODO: maintainer writes this');
+/** Calls /api/v1{path}. Resolves to parsed JSON, or undefined for 204. */
+export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
+  const url = "/api/v1" + path;
+  let res: Response;
+
+  const fetchOptions: RequestInit = {
+    method: options?.method ?? "GET",
+    signal: options?.signal,
+  };
+
+  if (options?.body !== undefined) {
+    fetchOptions.headers = {
+      "Content-Type": "application/json",
+    };
+    fetchOptions.body = JSON.stringify(options.body);
+  }
+
+  try {
+    res = await fetch(url, fetchOptions);
+  } catch {
+    throw new ApiError(0, "NETWORK_ERROR", "Could not reach the server.");
+  }
+
+  // 204 = no content
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  // Error response
+  if (!res.ok) {
+    let body: unknown;
+
+    try {
+      body = await res.json();
+    } catch {
+      body = undefined;
+    }
+
+    if (
+      typeof body === "object" &&
+      body !== null &&
+      "error" in body &&
+      typeof body.error === "object" &&
+      body.error !== null &&
+      "code" in body.error &&
+      typeof body.error.code === "string" &&
+      "message" in body.error &&
+      typeof body.error.message === "string"
+    ) {
+      throw new ApiError(res.status, body.error.code, body.error.message);
+    }
+
+    throw new ApiError(res.status, "UNKNOWN", "Something went wrong.");
+  }
+
+  // Successful response
+  return (await res.json()) as T;
 }
