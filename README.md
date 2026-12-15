@@ -22,7 +22,7 @@ Milestone 2, core backend (done):
 
 Milestone 3, frontend:
 
-- [x] Sign in, layout and sign out (slice 7: waiting for the maintainer's `api.ts` and `RequireAuth.tsx`)
+- [x] Sign in, layout and sign out
 - [ ] Your requests and new request
 - [ ] Approval queue and request detail
 - [ ] Audit log screen, NestJS serving the app
