@@ -66,6 +66,9 @@ export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
       "message" in body.error &&
       typeof body.error.message === "string"
     ) {
+      // TODO (maintainer): details. Add `readonly details?: Record<string, unknown>`
+      // to ApiError and pass body.error.details here when it is an object
+      // (slice 8: the 409 DUPLICATE_PENDING_REQUEST carries { requestId, number }).
       throw new ApiError(res.status, body.error.code, body.error.message);
     }
 

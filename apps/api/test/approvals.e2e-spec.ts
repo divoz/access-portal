@@ -459,6 +459,15 @@ describe('POST /api/v1/requests/:id/decision: approve and reject', () => {
       grantedAt: grant.grantedAt.toISOString(),
       expiresAt: grant.expiresAt.toISOString(),
     });
+    // The request is in GET /requests/:id's shape, grant included (slice 8).
+    expect(res.body.request.grant).toEqual({
+      id: grant.id,
+      number: grant.number,
+      grantedAt: grant.grantedAt.toISOString(),
+      expiresAt: grant.expiresAt.toISOString(),
+      revokedAt: null,
+      revokeReason: null,
+    });
     expect(grant).toMatchObject({
       userId: users.repA,
       accessLevelId: levels.open1,
@@ -507,6 +516,7 @@ describe('POST /api/v1/requests/:id/decision: approve and reject', () => {
       },
     });
     expect(res.body.grant).toBeNull();
+    expect(res.body.request.grant).toBeNull();
     expect(
       await prisma.accessGrant.count({ where: { requestId: q.reject } }),
     ).toBe(0);

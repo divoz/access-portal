@@ -38,9 +38,29 @@ const SUMMARY_SELECT = {
   decision: { select: { outcome: true, comment: true } },
 } satisfies Prisma.AccessRequestSelect;
 
+// The request's grant, once approved. Clients derive Active, Expired or
+// Revoked from it; null for a request that was never approved.
+const GRANT_SELECT = {
+  select: {
+    id: true,
+    number: true,
+    grantedAt: true,
+    expiresAt: true,
+    revokedAt: true,
+    revokeReason: true,
+  },
+} satisfies Prisma.AccessGrantDefaultArgs;
+
+// GET /requests/mine items: the summary plus the grant.
+const MINE_SELECT = {
+  ...SUMMARY_SELECT,
+  grant: GRANT_SELECT,
+} satisfies Prisma.AccessRequestSelect;
+
 // GET /requests/:id adds what an approver needs to judge the request.
 export const DETAIL_SELECT = {
   ...SUMMARY_SELECT,
+  grant: GRANT_SELECT,
   justification: true,
   rowVersion: true,
   requester: { select: { id: true, name: true, jobTitle: true } },
@@ -62,6 +82,9 @@ export const DETAIL_SELECT = {
 
 type SummaryRow = Prisma.AccessRequestGetPayload<{
   select: typeof SUMMARY_SELECT;
+}>;
+type MineRow = Prisma.AccessRequestGetPayload<{
+  select: typeof MINE_SELECT;
 }>;
 type DetailRow = Prisma.AccessRequestGetPayload<{
   select: typeof DETAIL_SELECT;
@@ -87,9 +110,14 @@ function toSummary(r: SummaryRow) {
   };
 }
 
+function toMine(r: MineRow) {
+  return { ...toSummary(r), grant: r.grant };
+}
+
 export function toDetail(r: DetailRow) {
   return {
     ...toSummary(r),
+    grant: r.grant,
     justification: r.justification,
     rowVersion: r.rowVersion,
     requester: r.requester,
@@ -253,12 +281,12 @@ export class RequestsService {
       // number breaks ties between rows created in the same millisecond.
       orderBy: [{ createdAt: 'desc' }, { number: 'desc' }],
       take: limit + 1,
-      select: SUMMARY_SELECT,
+      select: MINE_SELECT,
     });
     const page = rows.slice(0, limit);
     const last = page.at(-1);
     return {
-      requests: page.map(toSummary),
+      requests: page.map(toMine),
       nextCursor: rows.length > limit && last ? encodeCursor(last) : null,
     };
   }

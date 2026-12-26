@@ -23,7 +23,7 @@ Milestone 2, core backend (done):
 Milestone 3, frontend:
 
 - [x] Sign in, layout and sign out
-- [ ] Your requests and new request
+- [x] Your requests and new request
 - [ ] Approval queue and request detail
 - [ ] Audit log screen, NestJS serving the app
 

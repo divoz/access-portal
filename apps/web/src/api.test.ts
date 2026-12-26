@@ -81,6 +81,30 @@ describe('api', () => {
     expect(error.message).toBe('Email or password is incorrect.');
   });
 
+  // Slice 8: the duplicate-request 409 carries the existing request in details.
+  // Read with toHaveProperty / Reflect.get so this compiles before ApiError has
+  // the field; it fails until the maintainer adds details to api.ts.
+  it('non-2xx: keeps error.details when the server sends it', async () => {
+    stubFetch(
+      json(409, {
+        error: {
+          code: 'DUPLICATE_PENDING_REQUEST',
+          message: 'You already have a pending request for this access level.',
+          details: { requestId: 'r1', number: 481 },
+        },
+      }),
+    );
+    const error = await caught(api('/requests', { method: 'POST', body: {} }));
+    expect(error.code).toBe('DUPLICATE_PENDING_REQUEST');
+    expect(error).toHaveProperty('details', { requestId: 'r1', number: 481 });
+  });
+
+  it('non-2xx: details is undefined when the server sends none', async () => {
+    stubFetch(json(409, { error: { code: 'REQUEST_NOT_PENDING', message: 'Only a pending request can be cancelled.' } }));
+    const error = await caught(api('/requests/r1/cancel', { method: 'POST' }));
+    expect(Reflect.get(error, 'details')).toBeUndefined();
+  });
+
   it('non-2xx with a non-JSON body (a proxy page): ApiError with the status and code UNKNOWN', async () => {
     stubFetch(new Response('<html>Bad Gateway</html>', { status: 502, headers: { 'Content-Type': 'text/html' } }));
     const error = await caught(api('/auth/me'));

@@ -6,6 +6,7 @@ import {
   createMemoryRouter,
   RouterProvider,
   useLocation,
+  type InitialEntry,
   type RouteObject,
 } from 'react-router';
 import { createQueryClient } from '../queryClient';
@@ -21,7 +22,7 @@ export function renderRoutes(
   {
     at = '/',
     client = createQueryClient(),
-  }: { at?: string; client?: QueryClient } = {},
+  }: { at?: InitialEntry; client?: QueryClient } = {},
 ) {
   const router = createMemoryRouter(routes, { initialEntries: [at] });
   const user = userEvent.setup();
