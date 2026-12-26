@@ -267,12 +267,10 @@ describe('NewRequestPage', () => {
   it('409 duplicate: names the pending request from details', async () => {
     submitAnswer = () =>
       Promise.reject(
-        // Object.assign, not a 4th argument: the real ApiError type has no
-        // details until the maintainer adds it to api.ts.
-        Object.assign(
-          new ApiError(409, 'DUPLICATE_PENDING_REQUEST', 'You already have a pending request for this access level.'),
-          { details: { requestId: 'r481', number: 481 } },
-        ),
+        new ApiError(409, 'DUPLICATE_PENDING_REQUEST', 'You already have a pending request for this access level.', {
+          requestId: 'r481',
+          number: 481,
+        }),
       );
     const { user } = open();
     await fillIn(user);

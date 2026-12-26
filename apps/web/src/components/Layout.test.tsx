@@ -74,7 +74,17 @@ describe('Layout', () => {
     await user.click(screen.getByRole('button', { name: 'Sign out' }));
     expect(await screen.findByTestId('location')).toHaveTextContent(/^\/login$/);
     expect(api).toHaveBeenCalledWith('/auth/logout', { method: 'POST' });
-    expect(client.getQueryCache().getAll()).toHaveLength(0);
+    // No cached answer survives. Not "the cache is empty": if Layout re-renders
+    // between clear() and the navigation (timing-dependent), its useMe()
+    // observer re-creates an empty ['me'] entry, which holds no data.
+    const withData = client
+      .getQueryCache()
+      .getAll()
+      .filter((q) => q.state.data !== undefined)
+      .map((q) => q.queryKey);
+    expect(withData).toEqual([]);
+    expect(client.getQueryData(['requests'])).toBeUndefined();
+    expect(client.getQueryData(ME_KEY)).toBeUndefined();
   });
 
   it('sign out still clears and redirects when the call fails', async () => {

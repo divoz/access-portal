@@ -82,8 +82,6 @@ describe('api', () => {
   });
 
   // Slice 8: the duplicate-request 409 carries the existing request in details.
-  // Read with toHaveProperty / Reflect.get so this compiles before ApiError has
-  // the field; it fails until the maintainer adds details to api.ts.
   it('non-2xx: keeps error.details when the server sends it', async () => {
     stubFetch(
       json(409, {
@@ -96,13 +94,13 @@ describe('api', () => {
     );
     const error = await caught(api('/requests', { method: 'POST', body: {} }));
     expect(error.code).toBe('DUPLICATE_PENDING_REQUEST');
-    expect(error).toHaveProperty('details', { requestId: 'r1', number: 481 });
+    expect(error.details).toEqual({ requestId: 'r1', number: 481 });
   });
 
   it('non-2xx: details is undefined when the server sends none', async () => {
     stubFetch(json(409, { error: { code: 'REQUEST_NOT_PENDING', message: 'Only a pending request can be cancelled.' } }));
     const error = await caught(api('/requests/r1/cancel', { method: 'POST' }));
-    expect(Reflect.get(error, 'details')).toBeUndefined();
+    expect(error.details).toBeUndefined();
   });
 
   it('non-2xx with a non-JSON body (a proxy page): ApiError with the status and code UNKNOWN', async () => {

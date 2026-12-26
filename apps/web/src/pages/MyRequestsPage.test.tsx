@@ -7,22 +7,7 @@ import type { MyGrant, MyRequest, MyRequestsPage as Page } from '../types';
 import { MyRequestsPage } from './MyRequestsPage';
 
 vi.mock('../api', () => import('../test/fakeApi'));
-
-// REMOVE this vi.mock once the maintainer has written displayStatus
-// (src/requests/displayStatus.ts). It answers from a table by request id, so
-// the page can be tested while the real function is a stub. The fixtures below
-// are built so the real rules give the same answers.
-const statusById = vi.hoisted(() => ({
-  r481: 'pending',
-  r470: 'active',
-  r466: 'active',
-  r458: 'rejected',
-  r455: 'expired',
-  r440: 'cancelled',
-}) as Record<string, string>);
-vi.mock('../requests/displayStatus', () => ({
-  displayStatus: (r: { id: string }) => statusById[r.id],
-}));
+// The Status column uses the real displayStatus, with "now" fixed at NOW.
 
 const NOW = new Date('2026-11-01T12:00:00.000Z');
 
@@ -132,7 +117,6 @@ beforeEach(() => {
   cancelAnswer = async (id) => {
     const r = pages.first.requests.find((x) => x.id === id)!;
     r.status = 'cancelled';
-    statusById[id] = 'cancelled';
     return { request: r };
   };
   vi.mocked(api).mockReset();
@@ -150,7 +134,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-  statusById.r481 = 'pending';
 });
 
 const open = (at: InitialEntry = '/requests') =>
@@ -295,7 +278,6 @@ describe('MyRequestsPage', () => {
     cancelAnswer = async (id) => {
       // Tom rejected it a moment earlier.
       pages.first.requests.find((x) => x.id === id)!.status = 'rejected';
-      statusById[id] = 'rejected';
       throw new ApiError(409, 'REQUEST_NOT_PENDING', 'Only a pending request can be cancelled.');
     };
     const { user } = open();
