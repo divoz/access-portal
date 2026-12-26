@@ -37,3 +37,94 @@ export interface ApiErrorBody {
 }
 
 export type DemoPersona = 'priya' | 'tom' | 'sam';
+
+// ─── Requests, grants and the catalog (slice 8) ─────────────────────────────
+
+export type RequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+export type ReviewStatus = 'queued' | 'running' | 'completed' | 'failed';
+export type RiskLevel = 'low' | 'medium' | 'high';
+
+/** The grant on a request, once approved. Dates are ISO strings. */
+export interface RequestGrant {
+  id: string;
+  number: number;
+  grantedAt: string;
+  expiresAt: string;
+  /** Set by an admin revoke, or by the expiry job (revokeReason 'expired'). */
+  revokedAt: string | null;
+  revokeReason: string | null;
+}
+
+/** One item of GET /requests/mine. */
+export interface MyRequest {
+  id: string;
+  number: number;
+  status: RequestStatus;
+  reviewStatus: ReviewStatus;
+  durationDays: number;
+  createdAt: string;
+  system: { id: string; name: string };
+  level: { id: string; name: string; riskLevel: RiskLevel };
+  decision: { outcome: 'approved' | 'rejected'; comment: string | null } | null;
+  grant: RequestGrant | null;
+}
+
+/** GET /requests/mine */
+export interface MyRequestsPage {
+  requests: MyRequest[];
+  nextCursor: string | null;
+}
+
+/** One item of GET /grants/mine: only grants in force. */
+export interface MyGrant {
+  id: string;
+  number: number;
+  system: { id: string; name: string };
+  level: { id: string; name: string; riskLevel: RiskLevel };
+  grantedAt: string;
+  expiresAt: string;
+}
+
+/** GET /grants/mine */
+export interface MyGrants {
+  grants: MyGrant[];
+}
+
+export interface CatalogLevel {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  riskLevel: RiskLevel;
+  maxDurationDays: number;
+  requiresSecuritySignoff: boolean;
+  requestableByContractors: boolean;
+}
+
+export interface CatalogSystem {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  levels: CatalogLevel[];
+}
+
+/** GET /catalog/systems */
+export interface Catalog {
+  systems: CatalogSystem[];
+}
+
+/** POST /requests body. */
+export interface SubmitRequestBody {
+  accessLevelId: string;
+  durationDays: number;
+  justification: string;
+}
+
+/**
+ * POST /requests 201 and POST /requests/:id/cancel 200: the request without
+ * `grant` (a new or cancelled request has none).
+ */
+export interface RequestResponse {
+  request: Omit<MyRequest, 'grant'>;
+}

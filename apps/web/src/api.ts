@@ -1,12 +1,21 @@
-// Non-2xx → ApiError { status, code, message }; network failure → ApiError(0, 'NETWORK_ERROR').
+// Non-2xx → ApiError { status, code, message, details };
+// network failure → ApiError(0, 'NETWORK_ERROR').
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly details?: Record<string, unknown>;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details?: Record<string, unknown>,
+  ) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -66,7 +75,20 @@ export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
       "message" in body.error &&
       typeof body.error.message === "string"
     ) {
-      throw new ApiError(res.status, body.error.code, body.error.message);
+      const details =
+        "details" in body.error &&
+        typeof body.error.details === "object" &&
+        body.error.details !== null &&
+        !Array.isArray(body.error.details)
+          ? (body.error.details as Record<string, unknown>)
+          : undefined;
+
+      throw new ApiError(
+        res.status,
+        body.error.code,
+        body.error.message,
+        details,
+      );
     }
 
     throw new ApiError(res.status, "UNKNOWN", "Something went wrong.");

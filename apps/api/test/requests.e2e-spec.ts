@@ -14,6 +14,7 @@ import { PrismaClient, type EmploymentType } from '@prisma/client';
 import request from 'supertest';
 import { createTestApp } from './helpers/app.js';
 import { testSessions } from './helpers/session.js';
+import { ExpiryJob } from '../src/expiry/expiry.job.js';
 
 const prisma = new PrismaClient();
 const run = randomUUID().slice(0, 8);
@@ -30,8 +31,10 @@ const users = {
   stranger: '',
   lister: '',
   racer: '',
+  holder: '',
   noRoles: '',
 };
+let liveSystemId = '';
 const tokens: Record<string, string> = {};
 const levels = {
   open: '',
@@ -114,6 +117,7 @@ beforeAll(async () => {
   await user('stranger', 'employee');
   await user('lister', 'employee');
   await user('racer', 'employee');
+  await user('holder', 'employee');
   await user('noRoles', 'employee', { roles: false });
 
   const system = (suffix: string, active: boolean) =>
@@ -149,6 +153,7 @@ beforeAll(async () => {
       })
     ).id;
   const live = await system('live', true);
+  liveSystemId = live.id;
   levels.open = await level(live.id, 'open');
   levels.open2 = await level(live.id, 'open2');
   levels.open3 = await level(live.id, 'open3');
@@ -177,6 +182,7 @@ afterAll(async () => {
   if (ids.length > 0) {
     await prisma.$executeRaw`DELETE FROM outbox WHERE payload->>'requestId' = ANY(${ids}::text[])`;
   }
+  await prisma.accessGrant.deleteMany({ where: { user: { teamId } } });
   await prisma.accessRequest.deleteMany({ where: { requester: { teamId } } });
   await sessions.deleteAll();
   await prisma.accessLevel.deleteMany({
@@ -573,5 +579,144 @@ describe('GET /api/v1/requests/:id (scope inside the query)', () => {
     await get(`/api/v1/requests/${seededRequests.priya481}`, 'noRoles').expect(
       403,
     );
+  });
+});
+
+// Slice 8: /mine and /:id carry the request's grant, so the UI can show
+// Active, Expired or Revoked. The holder's grants are written directly (one
+// per level), except the admin revoke and the expiry job, which go through the
+// real code.
+describe('the grant on GET /requests/mine and GET /requests/:id', () => {
+  const HOUR = 60 * 60 * 1000;
+  const DAY = 24 * HOUR;
+  type GrantBody = {
+    id: string;
+    number: number;
+    grantedAt: string;
+    expiresAt: string;
+    revokedAt: string | null;
+    revokeReason: string | null;
+  } | null;
+  type MineBody = {
+    requests: { id: string; status: string; grant: GrantBody }[];
+  };
+  const r = { pending: '', active: '', due: '', revoked: '', byJob: '' };
+  const grants = { active: '', due: '', revoked: '', byJob: '' };
+
+  /** An approved request of the holder's on a new level, with its grant. */
+  async function approvedWithGrant(key: string, expiresAt: Date) {
+    const level = await prisma.accessLevel.create({
+      data: {
+        systemId: liveSystemId,
+        key: `holder-${key}`,
+        name: `Level holder-${key}`,
+        description: 'Test level',
+        riskLevel: 'low',
+        maxDurationDays: 30,
+      },
+    });
+    const req = await prisma.accessRequest.create({
+      data: {
+        requesterId: users.holder,
+        accessLevelId: level.id,
+        justification: JUSTIFICATION,
+        durationDays: 30,
+        status: 'approved',
+      },
+    });
+    const grant = await prisma.accessGrant.create({
+      data: {
+        requestId: req.id,
+        userId: users.holder,
+        accessLevelId: level.id,
+        grantedAt: new Date(Date.now() - 30 * DAY),
+        expiresAt,
+      },
+    });
+    return { requestId: req.id, grantId: grant.id };
+  }
+
+  const mine = async () =>
+    (await get('/api/v1/requests/mine', 'holder').expect(200)).body as MineBody;
+  const grantOf = (body: MineBody, id: string) =>
+    body.requests.find((x) => x.id === id)?.grant;
+
+  beforeAll(async () => {
+    const res = await submit('holder', valid(levels.open)).expect(201);
+    r.pending = (res.body as { request: { id: string } }).request.id;
+
+    let made = await approvedWithGrant(
+      'active',
+      new Date(Date.now() + 5 * DAY),
+    );
+    [r.active, grants.active] = [made.requestId, made.grantId];
+    // Past expires_at, but the job hasn't run: still open.
+    made = await approvedWithGrant('due', new Date(Date.now() - HOUR));
+    [r.due, grants.due] = [made.requestId, made.grantId];
+    made = await approvedWithGrant('revoked', new Date(Date.now() + 5 * DAY));
+    [r.revoked, grants.revoked] = [made.requestId, made.grantId];
+    made = await approvedWithGrant('byjob', new Date(Date.now() - HOUR));
+    [r.byJob, grants.byJob] = [made.requestId, made.grantId];
+
+    await post(`/api/v1/grants/${grants.revoked}/revoke`, 'sam', {
+      reason: 'Left the project.',
+    }).expect(200);
+    await app.get(ExpiryJob).runOnce({ grantWhere: { id: grants.byJob } });
+  });
+
+  it('is null for a request that was never approved', async () => {
+    expect(grantOf(await mine(), r.pending)).toBeNull();
+  });
+
+  it('carries the six grant fields for an approved request', async () => {
+    const row = await prisma.accessGrant.findUniqueOrThrow({
+      where: { id: grants.active },
+    });
+    expect(grantOf(await mine(), r.active)).toEqual({
+      id: row.id,
+      number: row.number,
+      grantedAt: row.grantedAt.toISOString(),
+      expiresAt: row.expiresAt.toISOString(),
+      revokedAt: null,
+      revokeReason: null,
+    });
+  });
+
+  it('shows a grant past expires_at that the job has not closed yet as still open', async () => {
+    expect(grantOf(await mine(), r.due)).toMatchObject({
+      id: grants.due,
+      revokedAt: null,
+      revokeReason: null,
+    });
+  });
+
+  it('shows an admin revoke with its time and reason', async () => {
+    expect(grantOf(await mine(), r.revoked)).toMatchObject({
+      id: grants.revoked,
+      revokedAt: expect.any(String) as unknown,
+      revokeReason: 'Left the project.',
+    });
+  });
+
+  it("shows a grant closed by the expiry job with reason 'expired'", async () => {
+    expect(grantOf(await mine(), r.byJob)).toMatchObject({
+      id: grants.byJob,
+      revokedAt: expect.any(String) as unknown,
+      revokeReason: 'expired',
+    });
+  });
+
+  it('is on GET /requests/:id too', async () => {
+    const one = async (id: string) =>
+      (
+        (await get(`/api/v1/requests/${id}`, 'holder').expect(200)).body as {
+          request: { grant: GrantBody };
+        }
+      ).request.grant;
+    expect(await one(r.pending)).toBeNull();
+    expect(await one(r.byJob)).toMatchObject({
+      id: grants.byJob,
+      revokeReason: 'expired',
+    });
   });
 });

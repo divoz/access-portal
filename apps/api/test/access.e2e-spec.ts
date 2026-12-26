@@ -214,12 +214,19 @@ describe('@RequirePermission', () => {
   });
 
   it('writes a permission.denied audit event for a 403, without the token', async () => {
-    const since = new Date();
+    // This test's own event: other spec files run in parallel and also get
+    // 403s for Priya, so "her newest event" can be theirs. The start time comes
+    // from Postgres, the clock occurred_at uses (the host's can differ by a few
+    // ms), truncated to occurred_at's millisecond precision.
+    const [{ since }] = await prisma.$queryRaw<{ since: Date }[]>`
+      SELECT date_trunc('milliseconds', clock_timestamp()) AS since`;
     await get('/api/v1/test-access/admin-only', tokens.priya).expect(403);
     const event = await prisma.auditEvent.findFirstOrThrow({
       where: {
         action: 'permission.denied',
         actorId: ids.priya,
+        targetType: 'route',
+        targetId: 'GET /api/v1/test-access/admin-only',
         occurredAt: { gte: since },
       },
       orderBy: { occurredAt: 'desc' },
