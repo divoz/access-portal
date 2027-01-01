@@ -11,6 +11,11 @@
     "dev:api": "npm run start:dev --workspace apps/api",
     "dev:web": "npm run dev --workspace apps/web",
     "lint": "npm run lint --workspaces --if-present",
-    "test": "npm test --workspaces --if-present"
+    "test": "npm test --workspaces --if-present",
+    "build": "npm run build --workspace apps/web && npm run build --workspace apps/api",
+    "start": "cross-env NODE_ENV=production npm run start:prod --workspace apps/api"
+  },
+  "devDependencies": {
+    "cross-env": "^10.1.0"
   }
 }

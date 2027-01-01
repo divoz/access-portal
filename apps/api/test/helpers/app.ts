@@ -11,6 +11,11 @@ export interface TestAppOptions {
   logs?: boolean;
   /** Test-only controllers, e.g. TestRoutesController. Never in the real app. */
   extraControllers?: Type[];
+  /**
+   * Folder served as the web app. Off by default, so results don't depend on
+   * whether apps/web has been built on this machine.
+   */
+  webDist?: string;
   /** Change providers before the app is built, e.g. to make a service fail. */
   customize?: (builder: TestingModuleBuilder) => TestingModuleBuilder;
 }
@@ -22,7 +27,12 @@ export interface TestAppOptions {
  */
 export async function createTestApp(
   overrides: Record<string, string | undefined> = {},
-  { logs = false, extraControllers = [], customize }: TestAppOptions = {},
+  {
+    logs = false,
+    extraControllers = [],
+    webDist,
+    customize,
+  }: TestAppOptions = {},
 ) {
   const env = loadEnv({
     ...process.env,
@@ -42,7 +52,7 @@ export async function createTestApp(
     bodyParser: false,
     ...(logs ? {} : { logger: false }),
   });
-  configureApp(app, env);
+  configureApp(app, env, { webDist });
   await app.init();
   return app;
 }

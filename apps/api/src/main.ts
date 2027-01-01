@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module.js';
@@ -24,5 +25,8 @@ const app = await NestFactory.create<NestExpressApplication>(
   AppModule.forRoot(env),
   { bodyParser: false },
 );
-configureApp(app, env);
+// Relative to this file (apps/api/dist/main.js), not the working directory.
+configureApp(app, env, {
+  webDist: join(import.meta.dirname, '../../web/dist'),
+});
 await app.listen(process.env.PORT ?? 4000);

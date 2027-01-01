@@ -2,11 +2,11 @@ import { Navigate, type RouteObject } from 'react-router';
 import { RequireAuth } from './auth/RequireAuth';
 import { Layout } from './components/Layout';
 import { ApprovalsPage } from './pages/ApprovalsPage';
+import { AuditPage } from './pages/AuditPage';
 import { LoginPage } from './pages/LoginPage';
 import { MyRequestsPage } from './pages/MyRequestsPage';
 import { NewRequestPage } from './pages/NewRequestPage';
 import { NotFound } from './pages/NotFound';
-import { Placeholder } from './pages/Placeholder';
 import { RouteError } from './pages/RouteError';
 
 export const routes: RouteObject[] = [
@@ -24,7 +24,7 @@ export const routes: RouteObject[] = [
       { path: 'requests', element: <MyRequestsPage /> },
       { path: 'requests/new', element: <NewRequestPage /> },
       { path: 'approvals/:id?', element: <ApprovalsPage /> },
-      { path: 'admin/audit', element: <Placeholder title="Audit log" slice={10} /> },
+      { path: 'admin/audit', element: <AuditPage /> },
       { path: '*', element: <NotFound /> },
     ],
   },
