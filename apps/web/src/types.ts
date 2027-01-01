@@ -193,3 +193,29 @@ export interface DecisionResponse {
     expiresAt: string;
   } | null;
 }
+
+// ─── Audit log (slice 10) ───────────────────────────────────────────────────
+
+export type ActorType = 'user' | 'agent' | 'system' | 'anonymous';
+
+/** One item of GET /admin/audit-events. */
+export interface AuditEvent {
+  id: string;
+  occurredAt: string;
+  actorType: ActorType;
+  /** Null for system and anonymous; the name is null when the user is gone. */
+  actor: { id: string; name: string | null } | null;
+  /** For example decision.approved. */
+  action: string;
+  targetType: string | null;
+  /** Text, not always a UUID: login.failed targets the email typed. */
+  targetId: string | null;
+  /** Can hold untrusted input: only ever rendered as text. */
+  metadata: Record<string, unknown> | null;
+}
+
+/** GET /admin/audit-events */
+export interface AuditEventsPage {
+  events: AuditEvent[];
+  nextCursor: string | null;
+}

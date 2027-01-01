@@ -9,7 +9,7 @@ Employees request access to company systems. An AI agent investigates each
 request against company policy and recommends a decision; a manager makes
 the final call. Built with RBAC, audit logging and prompt-injection defences.
 
-**Status:** Milestone 3 of 8 (frontend): slice 3 of 4 done
+**Status:** Milestone 3 of 8 (frontend): done
 
 Milestone 2, core backend (done):
 
@@ -20,12 +20,12 @@ Milestone 2, core backend (done):
 - [x] Approvals and grants
 - [x] Audit log and expiry
 
-Milestone 3, frontend:
+Milestone 3, frontend (done):
 
 - [x] Sign in, layout and sign out
 - [x] Your requests and new request
 - [x] Approval queue and request detail
-- [ ] Audit log screen, NestJS serving the app
+- [x] Audit log screen, NestJS serving the app
 
 **Stack:** NestJS, PostgreSQL, Prisma, Zod, Vitest, React, Vite, TanStack Query,
 Tailwind. Coming: Anthropic API, AWS + Terraform
@@ -86,6 +86,26 @@ The API runs a background job every 5 minutes that closes expired grants and
 deletes old login attempts and sessions. Set `EXPIRY_JOB_ENABLED=false` in
 `apps/api/.env` to turn it off. The audit log is append-only: the database
 refuses any `UPDATE`, `DELETE` or `TRUNCATE` on `audit_events`.
+
+### Run the built app
+
+One server, one origin: NestJS serves the built React app next to the API.
+
+```bash
+npm run build      # the web app, then the API
+npm start          # production mode
+```
+
+Open http://localhost:4000. Both dev servers can be off. The database must be
+running, migrated and seeded, as above.
+
+`npm start` sets `NODE_ENV=production`, so with `DEMO_MODE=true` the app refuses
+to start. To use the one-click sign-in locally anyway, add
+`ALLOW_DEMO_IN_PRODUCTION=true` to `apps/api/.env`.
+
+The API looks for `apps/web/dist` when it starts and logs whether it found it.
+`npm run dev:api` serves it too, on port 4000: that copy is only as new as your
+last build, so use http://localhost:5173 while developing.
 
 After pulling changes, run `npx prisma migrate dev` and `npx prisma db seed`
 again in `apps/api`: permissions are created by the seed, so a new permission

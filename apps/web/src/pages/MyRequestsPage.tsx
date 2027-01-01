@@ -144,7 +144,9 @@ function RequestsTable({ now, canCreate }: { now: Date; canCreate: boolean }) {
 
   return (
     <>
-      <div className="mt-8 overflow-x-auto rounded-2xl border border-line bg-white">
+      {/* relative: keeps the sr-only header inside the scroll box, or it widens
+          the whole page on a phone. */}
+      <div className="relative mt-8 overflow-x-auto rounded-2xl border border-line bg-white">
         <table className="w-full text-left">
           <caption className="sr-only">Your requests</caption>
           <thead className="border-b border-line text-sm font-semibold text-muted">
