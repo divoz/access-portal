@@ -1,25 +1,60 @@
-/**
- * What to tell the approver when POST /requests/:id/decision fails (slice 9,
- * decision 6). Written by the maintainer; decisionErrorMessage.test.ts came
- * first.
- *
- * Rules (ApiError is in ../api; check status and code):
- * - 409 ALREADY_DECIDED -> "Someone else has already decided this request."
- * - 409 STALE_VERSION -> "This request changed while you were looking at it.
- *   The list has been refreshed; check it and try again."
- * - 409 REQUEST_NOT_PENDING -> "The requester cancelled this request."
- * - 404 -> "This request is no longer waiting for your decision."
- * - 403 SELF_APPROVAL -> "You can't decide your own request."
- * - 403 FORBIDDEN -> "You no longer have permission to decide requests."
- *   (permissions are checked on every request, so a role can be removed while
- *   the page is open)
- * - 422 -> the messages from error.details.blockers joined with " ", or the
- *   server's message if there are none. `details` is Record<string, unknown>:
- *   blockers may be missing or malformed.
- * - 400 -> the server's message
- * - anything else (5xx, network, not an ApiError) -> "Something went wrong.
- *   Try again."
- */
-export function decisionErrorMessage(_error: unknown): string {
-  throw new Error('TODO: maintainer writes this');
+import { ApiError } from '../api';
+
+const GENERIC = 'Something went wrong. Try again.';
+
+export function decisionErrorMessage(error: unknown): string {
+  if (!(error instanceof ApiError)) {
+    return GENERIC;
+  }
+
+  if (error.status === 409 && error.code === 'ALREADY_DECIDED') {
+    return 'Someone else has already decided this request.';
+  }
+  if (error.status === 409 && error.code === 'STALE_VERSION') {
+    return 'This request changed while you were looking at it. The list has been refreshed; check it and try again.';
+  }
+  if (error.status === 409 && error.code === 'REQUEST_NOT_PENDING') {
+    return 'The requester cancelled this request.';
+  }
+
+  if (error.status === 404) {
+    return 'This request is no longer waiting for your decision.';
+  }
+
+  if (error.status === 403 && error.code === 'SELF_APPROVAL') {
+    return "You can't decide your own request.";
+  }
+  if (error.status === 403 && error.code === 'FORBIDDEN') {
+    return 'You no longer have permission to decide requests.';
+  }
+
+  if (error.status === 422) {
+    const blockers = error.details?.blockers;
+
+    if (Array.isArray(blockers)) {
+      const messages: string[] = [];
+
+      for (const b of blockers) {
+        if (
+          typeof b === 'object' &&
+          b !== null &&
+          typeof b.message === 'string'
+        ) {
+          messages.push(b.message);
+        }
+      }
+
+      if (messages.length > 0) {
+        return messages.join(' ');
+      }
+    }
+
+    return error.message; // no usable blockers → the server's message
+  }
+
+  if (error.status === 400) {
+    return error.message;
+  }
+
+  return GENERIC;
 }
