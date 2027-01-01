@@ -9,7 +9,7 @@ Employees request access to company systems. An AI agent investigates each
 request against company policy and recommends a decision; a manager makes
 the final call. Built with RBAC, audit logging and prompt-injection defences.
 
-**Status:** Milestone 3 of 8 (frontend): slice 1 of 4 done
+**Status:** Milestone 3 of 8 (frontend): slice 3 of 4 done
 
 Milestone 2, core backend (done):
 
@@ -24,7 +24,7 @@ Milestone 3, frontend:
 
 - [x] Sign in, layout and sign out
 - [x] Your requests and new request
-- [ ] Approval queue and request detail
+- [x] Approval queue and request detail
 - [ ] Audit log screen, NestJS serving the app
 
 **Stack:** NestJS, PostgreSQL, Prisma, Zod, Vitest, React, Vite, TanStack Query,

@@ -1,9 +1,10 @@
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api';
 import { createQueryClient, ME_KEY } from '../queryClient';
 import { LocationProbe, renderRoutes } from '../test/render';
-import type { Me, Permission } from '../types';
+import { approvalRequest } from '../test/approvals';
+import type { ApprovalRequest, Me, Permission } from '../types';
 import { Layout } from './Layout';
 
 vi.mock('../api', () => import('../test/fakeApi'));
@@ -20,27 +21,30 @@ const SAM: Me = {
 };
 
 let logoutAnswer: () => Promise<unknown>;
+let waiting: ApprovalRequest[];
 
 beforeEach(() => {
   logoutAnswer = () => Promise.resolve(undefined);
+  waiting = [];
   vi.mocked(api).mockReset();
   vi.mocked(api).mockImplementation(async (path: string) => {
     if (path === '/auth/logout') return logoutAnswer();
+    if (path === '/approvals') return { requests: waiting };
     throw new Error(`unexpected call ${path}`);
   });
 });
 
 /** Layout as RequireAuth renders it: ['me'] already has data. */
-function openAs(me: Me) {
+function openAs(me: Me, at = '/requests') {
   const client = createQueryClient();
   client.setQueryData(ME_KEY, me);
   client.setQueryDefaults(ME_KEY, { staleTime: Infinity });
   return renderRoutes(
     [
       { path: '/login', element: <LocationProbe /> },
-      { element: <Layout />, children: [{ path: '/requests', element: <p>page</p> }] },
+      { element: <Layout />, children: [{ path: '*', element: <p>page</p> }] },
     ],
-    { at: '/requests', client },
+    { at, client },
   );
 }
 
@@ -66,6 +70,36 @@ describe('Layout', () => {
   it('Sam sees every link, including the audit log', () => {
     openAs(SAM);
     expect(navLabels()).toEqual(['Your requests', 'New request', 'Approvals', 'Audit log']);
+  });
+
+  describe('the count on Approvals', () => {
+    it('shows how many requests are waiting', async () => {
+      waiting = [approvalRequest(478), approvalRequest(479), approvalRequest(481)];
+      openAs(TOM);
+      expect(await screen.findByRole('link', { name: /^Approvals\s*3 waiting$/ })).toBeInTheDocument();
+    });
+
+    it('shows nothing when none are waiting', async () => {
+      const { client } = openAs(TOM);
+      await waitFor(() => expect(client.getQueryData(['approvals'])).toEqual({ requests: [] }));
+      expect(screen.getByRole('link', { name: 'Approvals' })).toHaveTextContent(/^Approvals$/);
+    });
+
+    it('is not fetched for someone without the link', () => {
+      openAs(PRIYA);
+      expect(api).not.toHaveBeenCalled();
+    });
+  });
+
+  it('Approvals stays the current link on /approvals/:id', async () => {
+    openAs(TOM, '/approvals/r481');
+    expect(await screen.findByRole('link', { name: 'Approvals' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('Your requests is not the current link on /requests/new', () => {
+    openAs(PRIYA, '/requests/new');
+    expect(screen.getByRole('link', { name: 'Your requests' })).not.toHaveAttribute('aria-current');
+    expect(screen.getByRole('link', { name: 'New request' })).toHaveAttribute('aria-current', 'page');
   });
 
   it('sign out: calls logout, clears every cached answer, goes to /login', async () => {

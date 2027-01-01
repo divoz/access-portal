@@ -29,6 +29,11 @@ export function RiskBadge({ risk }: { risk: RiskLevel }) {
   return <span className={`${pill} ${className}`}>{label}</span>;
 }
 
+/** Amber: something needs attention, for example a blocked request. */
+export function AmberBadge({ children }: { children: string }) {
+  return <span className={`${pill} bg-amber-100 text-amber-800`}>{children}</span>;
+}
+
 /** Grey: the AI review is advice only, and arrives in milestone 4. */
 export function GreyBadge({ children }: { children: string }) {
   return <span className={`${pill} bg-stone-100 font-medium text-stone-600`}>{children}</span>;

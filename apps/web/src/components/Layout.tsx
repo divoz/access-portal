@@ -1,4 +1,5 @@
 import { NavLink, Outlet } from "react-router";
+import { useApprovals } from "../approvals/queries";
 import { navItemsFor } from "../auth/nav";
 import { useLogout } from "../auth/useAuthMutations";
 import { useMe } from "../auth/useMe";
@@ -11,6 +12,13 @@ export function Layout() {
   const { data: me } = useMe();
   const logout = useLogout();
 
+  const navItems = navItemsFor(me?.permissions ?? []);
+  // Same cached list as the approvals page; not fetched without the link.
+  const approvals = useApprovals({
+    enabled: navItems.some((item) => item.to === "/approvals"),
+  });
+  const waiting = approvals.data?.requests.length ?? 0;
+
   if (!me) return null;
 
   return (
@@ -22,13 +30,14 @@ export function Layout() {
           aria-label="Main"
           className="mt-4 flex flex-row gap-1 overflow-x-auto md:mt-8 md:flex-col"
         >
-          {navItemsFor(me.permissions).map((item) => (
+          {navItems.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
-              end
+              // /approvals/:id is still Approvals; /requests/new has its own link.
+              end={item.to !== "/approvals"}
               className={({ isActive }) =>
-                `rounded-lg px-3 py-2 ${
+                `flex items-center justify-between gap-2 whitespace-nowrap rounded-lg px-2 py-2 md:px-3 ${
                   isActive
                     ? "bg-brand-soft font-semibold text-brand-ink"
                     : "text-muted hover:text-ink"
@@ -36,6 +45,12 @@ export function Layout() {
               }
             >
               {item.label}
+              {item.to === "/approvals" && waiting > 0 && (
+                <span className="rounded-full bg-brand px-2 text-sm font-semibold text-white">
+                  <span aria-hidden="true">{waiting}</span>
+                  <span className="sr-only">{` ${waiting} waiting`}</span>
+                </span>
+              )}
             </NavLink>
           ))}
         </nav>
