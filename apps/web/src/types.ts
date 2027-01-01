@@ -128,3 +128,68 @@ export interface SubmitRequestBody {
 export interface RequestResponse {
   request: Omit<MyRequest, 'grant'>;
 }
+
+// ─── Approvals (slice 9) ────────────────────────────────────────────────────
+
+/** Why an approval would be refused (hard-checks.ts). The message is written for people. */
+export interface Blocker {
+  code: string;
+  message: string;
+}
+
+/** One item of GET /approvals: a pending request the caller may decide. */
+export interface ApprovalRequest {
+  id: string;
+  number: number;
+  createdAt: string;
+  requester: {
+    id: string;
+    name: string;
+    jobTitle: string;
+    team: string;
+    employmentType: 'employee' | 'contractor';
+    /** A date without a time, sent as midnight UTC. */
+    startedAt: string;
+  };
+  system: { id: string; name: string };
+  level: {
+    id: string;
+    name: string;
+    riskLevel: RiskLevel;
+    requiresSecuritySignoff: boolean;
+  };
+  durationDays: number;
+  /** Untrusted input: only ever rendered as text. */
+  justification: string;
+  reviewStatus: ReviewStatus;
+  /** Sent back with the decision, so it applies to the version that was read. */
+  rowVersion: number;
+  blockers: Blocker[];
+}
+
+/** GET /approvals, oldest first. */
+export interface ApprovalsResponse {
+  requests: ApprovalRequest[];
+}
+
+export type DecisionOutcome = 'approved' | 'rejected';
+
+/** POST /requests/:id/decision body. */
+export interface DecisionBody {
+  outcome: DecisionOutcome;
+  /** Required to reject. */
+  comment?: string;
+  rowVersion: number;
+}
+
+/** POST /requests/:id/decision 200: the fields this app reads. */
+export interface DecisionResponse {
+  request: { id: string; number: number; status: RequestStatus };
+  /** The new grant; null after a rejection. */
+  grant: {
+    id: string;
+    number: number;
+    grantedAt: string;
+    expiresAt: string;
+  } | null;
+}
